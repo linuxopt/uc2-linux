@@ -38,7 +38,7 @@
 use crate::case::{Rng, eflags_of};
 use crate::compile::{target_dir, unique};
 use crate::{CODE, Case, CpuState, DATA, Mismatch, RunOpts, STATUS_FLAGS};
-use crate::{case_from_bytes, run_cases_with};
+use crate::{case_from_bytes, try_run_cases_with};
 use iced_x86::code_asm::{CodeAssembler, CodeLabel};
 use iced_x86::{
     Code, CpuidFeature, Decoder, DecoderOptions, Encoder, EncodingKind, Formatter, Instruction,
@@ -1313,6 +1313,16 @@ impl Gen {
         {
             i.set_has_lock_prefix(true);
         }
+        // A locked access (lock prefix, or xchg with memory) that splits a
+        // cache line raises SIGBUS natively under split_lock_detect=fatal:
+        // align it naturally (EBX is 64-byte aligned and the operand lies in
+        // [ebx, ebx+0x80), so it then stays within one line).
+        let has_mem = (0..i.op_count()).any(|k| i.op_kind(k) == iced_x86::OpKind::Memory);
+        if has_mem && (i.has_lock_prefix() || m == Mnemonic::Xchg) {
+            let size = (i.memory_size().size() as u32).max(1);
+            let d = i.memory_displacement32();
+            i.set_memory_displacement32(d - d % size);
+        }
         let writes_reserved = self.info.info(&i).used_registers().iter().any(|u| {
             matches!(
                 u.access(),
@@ -1852,36 +1862,82 @@ fn genuine(m: &[Mismatch]) -> bool {
     !m.is_empty() && m.iter().all(|x| x.field != "native status")
 }
 
-/// Runs `cases` in `parts` chunks in parallel, each with its own lifted
-/// runner built under a scratch directory that is deleted afterwards (fuzz
-/// case sets are one-off; a runner that fails to build leaves its C there).
-fn run_in_scratch(cases: &[Case], parts: usize) -> Vec<Mismatch> {
+/// The field of the mismatch reported for a case whose lifted C does not
+/// build.
+pub const BUILD_FAILURE: &str = "lifted build";
+
+/// The compiler's error lines (at most 12), paths trimmed to file names.
+fn error_excerpt(msg: &str) -> String {
+    let lines: Vec<String> = msg
+        .lines()
+        .filter(|l| l.contains("error"))
+        .take(12)
+        .map(|l| match l.find("cases.c:") {
+            Some(k) => l[k..].to_string(),
+            None => l.to_string(),
+        })
+        .collect();
+    if lines.is_empty() {
+        msg.to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// [`try_run_cases_with`] for `cases`; if their lifted runner does not
+/// build, bisects (building each half) down to the single cases that fail
+/// and reports each as a [`BUILD_FAILURE`] mismatch with the compiler's
+/// error lines.
+fn run_bisecting(cases: &[Case], opts: &RunOpts) -> Vec<Mismatch> {
+    match try_run_cases_with(cases, opts) {
+        Ok(m) => m,
+        Err(e) if cases.len() == 1 => vec![Mismatch {
+            case: cases[0].name.clone(),
+            field: BUILD_FAILURE.to_string(),
+            native: "-".to_string(),
+            lifted: error_excerpt(&e),
+        }],
+        Err(_) => {
+            let (a, b) = cases.split_at(cases.len() / 2);
+            let mut m = run_bisecting(a, opts);
+            m.extend(run_bisecting(b, opts));
+            m
+        }
+    }
+}
+
+/// Runs `cases` in `parts` chunks in parallel (see [`run_bisecting`]), each
+/// with its own lifted runner built under a per-run scratch directory that
+/// is deleted afterwards (fuzz case sets are one-off). The shared parent
+/// `target/difftest-scratch` is never removed: concurrent runs create their
+/// directories in it.
+fn run_in_scratch(cases: &[Case], parts: usize, base: &RunOpts) -> Vec<Mismatch> {
     let root = target_dir().join("difftest-scratch").join(unique("fuzz"));
     let opts = RunOpts {
         build_root: Some(root.clone()),
-        ..RunOpts::default()
+        ..base.clone()
     };
     let chunk = cases.len().div_ceil(parts).max(1);
     let m = std::thread::scope(|s| {
         let runs: Vec<_> = cases
             .chunks(chunk)
-            .map(|c| s.spawn(|| run_cases_with(c, &opts)))
+            .map(|c| s.spawn(|| run_bisecting(c, &opts)))
             .collect();
         runs.into_iter()
             .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
             .collect()
     });
     let _ = std::fs::remove_dir_all(&root);
-    // The parent too, unless another run is using it.
-    let _ = std::fs::remove_dir(root.parent().expect("parent"));
     m
 }
 
 /// [`crate::run_cases`] for a large one-off case set: 8 chunks in parallel
 /// (compiling one C file of 20 000 lifted functions dominates otherwise),
-/// built in a scratch directory that is deleted afterwards.
+/// built in a scratch directory that is deleted afterwards. A case whose
+/// lifted C does not build is a [`BUILD_FAILURE`] mismatch (found by
+/// bisection), so [`failure_report`] can name and shrink it.
 pub fn run(cases: &[Case]) -> Vec<Mismatch> {
-    run_in_scratch(cases, 8)
+    run_in_scratch(cases, 8, &RunOpts::default())
 }
 
 /// Deletes items one at a time (a push with its pop) while the case still
@@ -1905,7 +1961,7 @@ pub fn shrink(p: &Program, mismatches: Vec<Mismatch>) -> (Program, Vec<Mismatch>
             })
             .collect();
         let mut by: BTreeMap<String, Vec<Mismatch>> = BTreeMap::new();
-        for x in run_in_scratch(&cases, 1) {
+        for x in run_in_scratch(&cases, 1, &RunOpts::default()) {
             by.entry(x.case.clone()).or_default().push(x);
         }
         let found = cases
@@ -1977,6 +2033,21 @@ pub fn failure_report(stream: Stream, seed: u64, m: &[Mismatch]) -> String {
 mod tests {
     use super::*;
 
+    /// No locked access splits a cache line: lock-prefixed instructions and
+    /// xchg with memory use naturally aligned operands.
+    fn locked_accesses_are_aligned(p: &Program) {
+        let code = p.code();
+        for i in Decoder::with_ip(32, &code, CODE as u64, DecoderOptions::NONE) {
+            let mem = (0..i.op_count()).any(|k| i.op_kind(k) == iced_x86::OpKind::Memory);
+            if mem && (i.has_lock_prefix() || i.mnemonic() == Mnemonic::Xchg) {
+                let size = i.memory_size().size() as u32;
+                let addr = X + i.memory_displacement32();
+                assert_eq!(addr % size, 0, "{}: {i}", p.name);
+                assert_eq!(addr / 64, (addr + size - 1) / 64, "{}: {i}", p.name);
+            }
+        }
+    }
+
     #[test]
     fn generation_is_deterministic_and_valid() {
         for stream in [Stream::Int, Stream::Fp] {
@@ -1985,6 +2056,7 @@ mod tests {
                 let b = random_program(stream, 7, k);
                 assert_eq!(a.case(), b.case());
                 assert!(a.check().is_some());
+                locked_accesses_are_aligned(&a);
             }
         }
         assert_ne!(
@@ -2008,6 +2080,43 @@ mod tests {
         ] {
             let got: Vec<Mnemonic> = v.iter().map(|g| g[0].mnemonic()).collect();
             assert_eq!(got.len(), n, "{name}: {got:?}");
+        }
+    }
+
+    /// A case whose lifted C does not compile is found by bisection and
+    /// reported by name, with its listing, the compiler error and the seed.
+    #[test]
+    fn build_failures_are_bisected_and_reported() {
+        if let Err(why) = crate::native_available() {
+            eprintln!("skipping: {why}");
+            return;
+        }
+        let cases = random_cases(0xC0FFEE, 40);
+        let bad = cases[17].name.clone();
+        let opts = RunOpts {
+            break_c_of: Some(bad.clone()),
+            ..RunOpts::default()
+        };
+        let m = run_in_scratch(&cases, 2, &opts);
+        assert_eq!(m.len(), 1, "{m:#?}");
+        assert_eq!(
+            (m[0].case.as_str(), m[0].field.as_str()),
+            (bad.as_str(), BUILD_FAILURE)
+        );
+        assert!(
+            m[0].lifted.contains("injected build failure"),
+            "{}",
+            m[0].lifted
+        );
+        let report = failure_report(Stream::Int, 0xC0FFEE, &m);
+        let listing = random_program(Stream::Int, 0xC0FFEE, 17).listing();
+        for want in [
+            bad.as_str(),
+            "DIFFTEST_SEED=0xc0ffee",
+            "injected build failure",
+            listing.as_str(),
+        ] {
+            assert!(report.contains(want), "missing {want:?} in:\n{report}");
         }
     }
 }

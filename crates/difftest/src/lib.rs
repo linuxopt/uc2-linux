@@ -53,6 +53,9 @@ pub struct RunOpts {
     /// `target/difftest` (e.g. a scratch directory for one-off case sets,
     /// deleted afterwards).
     pub build_root: Option<std::path::PathBuf>,
+    /// Test hook: append a C syntax error after the lifted function of the
+    /// case with this name, so the lifted runner fails to build.
+    pub break_c_of: Option<String>,
 }
 
 /// [`run_cases_with`] with default options.
@@ -63,7 +66,7 @@ pub fn run_cases(cases: &[Case]) -> Vec<Mismatch> {
 /// The C file of the cases' lifted functions plus the dispatch table, and
 /// for each case a note naming any instructions the lifter left
 /// unimplemented. Cases with identical code share one function.
-fn generate_c(cases: &[Case]) -> (String, Vec<Option<String>>) {
+fn generate_c(cases: &[Case], break_c_of: Option<&str>) -> (String, Vec<Option<String>>) {
     let mut c = String::from("#include <uc2rt/guest.h>\n\n");
     let mut fn_notes: Vec<Option<String>> = Vec::new();
     let mut by_code: HashMap<&[u8], usize> = HashMap::new();
@@ -83,6 +86,9 @@ fn generate_c(cases: &[Case]) -> (String, Vec<Option<String>>) {
             f
         });
         table.push(f);
+        if break_c_of == Some(case.name.as_str()) {
+            c += "#error \"difftest: injected build failure\"\n";
+        }
     }
     c += "const uc2_fn uc2dt_case_fns[] = {\n";
     for f in &table {
@@ -137,13 +143,27 @@ pub struct RunStats {
 
 /// [`run_cases_with`], also reporting file sizes.
 pub fn run_cases_stats(cases: &[Case], opts: &RunOpts) -> (Vec<Mismatch>, RunStats) {
+    try_run_cases_stats(cases, opts).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`run_cases_with`], but a lifted runner that fails to build (the lifted
+/// C of these cases does not compile warning-free: a lifter bug) is an
+/// `Err` with the compiler's message instead of a panic. Other harness
+/// failures still panic.
+pub fn try_run_cases_with(cases: &[Case], opts: &RunOpts) -> Result<Vec<Mismatch>, String> {
+    try_run_cases_stats(cases, opts).map(|r| r.0)
+}
+
+fn try_run_cases_stats(
+    cases: &[Case],
+    opts: &RunOpts,
+) -> Result<(Vec<Mismatch>, RunStats), String> {
     if cases.is_empty() {
-        return (Vec::new(), RunStats::default());
+        return Ok((Vec::new(), RunStats::default()));
     }
     let native = compile::native_runner().unwrap_or_else(|e| panic!("{e}"));
-    let (cases_c, notes) = generate_c(cases);
-    let lifted = compile::lifted_runner(&cases_c, opts.build_root.as_deref())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let (cases_c, notes) = generate_c(cases, opts.break_c_of.as_deref());
+    let lifted = compile::lifted_runner(&cases_c, opts.build_root.as_deref())?;
 
     let dir = lifted.parent().expect("runner directory");
     let tag = compile::unique("run");
@@ -184,5 +204,5 @@ pub fn run_cases_stats(cases: &[Case], opts: &RunOpts) -> (Vec<Mismatch>, RunSta
         .enumerate()
         .flat_map(|(k, c)| compare::compare(c, &n[k], &l[k], notes[k].as_deref()))
         .collect();
-    (m, stats)
+    Ok((m, stats))
 }
