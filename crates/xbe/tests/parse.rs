@@ -173,3 +173,54 @@ fn many_sections_parse_quickly() {
     );
     assert_eq!(x.sections.len(), N);
 }
+
+/// Patch a little-endian u32 into a built XBE's header region.
+fn patch(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+#[test]
+fn stack_commit_comes_from_pe_header_field() {
+    let mut b = sample();
+    patch(&mut b, 0x130, 0x10000);
+    let x = Xbe::parse(b).unwrap();
+    assert_eq!(x.stack_commit, 0x10000);
+}
+
+#[test]
+fn tls_directory_is_read_from_the_va() {
+    let mut b = sample();
+    // Header region is free at 0x300 (certificate ends at 0x2B0).
+    let va = 0x10000 + 0x300;
+    patch(&mut b, 0x12C, va);
+    for (i, v) in [0x20000u32, 0x20008, 0x20100, 0x20200, 0x40].into_iter().enumerate() {
+        patch(&mut b, 0x300 + i * 4, v);
+    }
+    let x = Xbe::parse(b).unwrap();
+    assert_eq!(x.tls, va);
+    let t = x.tls_directory().unwrap();
+    assert_eq!(
+        (t.raw_start, t.raw_end, t.index_addr, t.callbacks, t.zero_fill),
+        (0x20000, 0x20008, 0x20100, 0x20200, 0x40)
+    );
+}
+
+#[test]
+fn no_tls_directory_gives_none() {
+    let x = Xbe::parse(sample()).unwrap();
+    assert_eq!(x.tls, 0);
+    assert!(x.tls_directory().is_none());
+    // An address outside the image is also None, not a panic.
+    let mut b = sample();
+    patch(&mut b, 0x12C, 0xdead_0000);
+    assert!(Xbe::parse(b).unwrap().tls_directory().is_none());
+}
+
+#[test]
+fn image_exposes_the_flat_image() {
+    let x = Xbe::parse(sample()).unwrap();
+    let img = x.image();
+    assert_eq!(&img[..4], b"XBEH");
+    assert_eq!(&img[0x1000..0x1004], &[0x90, 0x91, 0x92, 0x93]);
+    assert_eq!(x.read_va(x.base, img.len()), Some(img));
+}

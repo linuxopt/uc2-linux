@@ -57,13 +57,28 @@ pub struct LibVersion {
     pub flags: u16,
 }
 
+/// The TLS directory an XBE's header points at (the PE `IMAGE_TLS_DIRECTORY`
+/// layout: start/end of the raw template, index address, callback array
+/// address, size of zero fill).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsDirectory {
+    pub raw_start: u32,
+    pub raw_end: u32,
+    pub index_addr: u32,
+    pub callbacks: u32,
+    pub zero_fill: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Xbe {
     pub base: u32,
     pub entry: u32,
     pub kind: XbeKind,
     pub kernel_thunk: u32,
+    /// Virtual address of the TLS directory (0 when the image has none).
     pub tls: u32,
+    /// Default stack commit size from the XBE header (`dwPeStackCommit`).
+    pub stack_commit: u32,
     pub cert: Certificate,
     pub sections: Vec<Section>,
     pub libraries: Vec<LibVersion>,
@@ -123,6 +138,7 @@ impl Xbe {
         let section_addr = u32_at(&bytes, 0x120)?;
         let entry_enc = u32_at(&bytes, 0x128)?;
         let tls = u32_at(&bytes, 0x12C)?;
+        let stack_commit = u32_at(&bytes, 0x130)?;
         let thunk_enc = u32_at(&bytes, 0x158)?;
         let lib_count = u32_at(&bytes, 0x160)?;
         let lib_addr = u32_at(&bytes, 0x164)?;
@@ -223,6 +239,7 @@ impl Xbe {
             kind: XbeKind::Retail,
             kernel_thunk: 0,
             tls,
+            stack_commit,
             cert,
             sections,
             libraries,
@@ -267,6 +284,28 @@ impl Xbe {
     pub fn read_va(&self, va: u32, len: usize) -> Option<&[u8]> {
         let off = va.checked_sub(self.base)? as usize;
         self.image.get(off..off.checked_add(len)?)
+    }
+
+    /// The flat memory image starting at `base` (headers, then every
+    /// section, zero-filled past its raw data).
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+
+    /// The TLS directory at `tls`; `None` if the image has no TLS directory
+    /// or its address is not inside the image.
+    pub fn tls_directory(&self) -> Option<TlsDirectory> {
+        if self.tls == 0 {
+            return None;
+        }
+        let r = |i: u32| self.read_u32(self.tls.checked_add(i * 4)?);
+        Some(TlsDirectory {
+            raw_start: r(0)?,
+            raw_end: r(1)?,
+            index_addr: r(2)?,
+            callbacks: r(3)?,
+            zero_fill: r(4)?,
+        })
     }
 
     pub fn read_u32(&self, va: u32) -> Option<u32> {
