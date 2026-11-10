@@ -1,0 +1,219 @@
+//! Per-function x86 flag liveness: a backward dataflow over the block CFG.
+//!
+//! The lifter emits C for an instruction's flag outputs only when the flag is
+//! live after the instruction, so a flag wrongly reported dead is silent
+//! miscompilation. Every approximation here therefore errs towards "live".
+//!
+//! Rulings baked in:
+//! * DF is always live at `Ret`/`TailCall`/`IndirectJump`/`Exit` and at every
+//!   `call` (the ABI requires DF=0 there); `live_out_at_exit` controls only
+//!   the six status flags.
+//! * A `call` reads DF and kills all six status flags.
+//! * `Halt` has nothing live after it.
+//! * Anything iced reports in `rflags_modified()` (written, cleared, set,
+//!   undefined) is a definition.
+
+use crate::discover::{Function, Terminator};
+use iced_x86::{FlowControl, Instruction, RflagsBits};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{BitAnd, BitOr, BitOrAssign, Not};
+
+/// A set of x86 flags (CF PF AF ZF SF OF DF).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Flags(u8);
+
+impl Flags {
+    pub const NONE: Flags = Flags(0);
+    pub const CF: Flags = Flags(1);
+    pub const PF: Flags = Flags(1 << 1);
+    pub const AF: Flags = Flags(1 << 2);
+    pub const ZF: Flags = Flags(1 << 3);
+    pub const SF: Flags = Flags(1 << 4);
+    pub const OF: Flags = Flags(1 << 5);
+    pub const DF: Flags = Flags(1 << 6);
+    /// CF PF AF ZF SF OF.
+    pub const ALL_STATUS: Flags = Flags(0b0011_1111);
+    /// The six status flags plus DF.
+    pub const ALL: Flags = Flags(0b0111_1111);
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// True if every flag in `other` is in `self`.
+    pub fn contains(self, other: Flags) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// True if any flag in `other` is in `self`.
+    pub fn intersects(self, other: Flags) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl BitOr for Flags {
+    type Output = Flags;
+    fn bitor(self, r: Flags) -> Flags {
+        Flags(self.0 | r.0)
+    }
+}
+impl BitOrAssign for Flags {
+    fn bitor_assign(&mut self, r: Flags) {
+        self.0 |= r.0;
+    }
+}
+impl BitAnd for Flags {
+    type Output = Flags;
+    fn bitand(self, r: Flags) -> Flags {
+        Flags(self.0 & r.0)
+    }
+}
+/// Complement within `ALL`.
+impl Not for Flags {
+    type Output = Flags;
+    fn not(self) -> Flags {
+        Flags(!self.0 & Flags::ALL.0)
+    }
+}
+
+impl std::fmt::Debug for Flags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = [
+            (Flags::CF, "CF"),
+            (Flags::PF, "PF"),
+            (Flags::AF, "AF"),
+            (Flags::ZF, "ZF"),
+            (Flags::SF, "SF"),
+            (Flags::OF, "OF"),
+            (Flags::DF, "DF"),
+        ];
+        let set: Vec<&str> = names
+            .iter()
+            .filter(|(m, _)| self.contains(*m))
+            .map(|(_, n)| *n)
+            .collect();
+        write!(f, "Flags({})", set.join("|"))
+    }
+}
+
+fn from_iced(bits: u32) -> Flags {
+    let map = [
+        (RflagsBits::CF, Flags::CF),
+        (RflagsBits::PF, Flags::PF),
+        (RflagsBits::AF, Flags::AF),
+        (RflagsBits::ZF, Flags::ZF),
+        (RflagsBits::SF, Flags::SF),
+        (RflagsBits::OF, Flags::OF),
+        (RflagsBits::DF, Flags::DF),
+    ];
+    map.iter()
+        .filter(|(b, _)| bits & b != 0)
+        .fold(Flags::NONE, |a, (_, f)| a | *f)
+}
+
+/// (uses, defs) of one instruction.
+fn use_def(i: &Instruction) -> (Flags, Flags) {
+    if matches!(
+        i.flow_control(),
+        FlowControl::Call | FlowControl::IndirectCall
+    ) {
+        return (Flags::DF, Flags::ALL_STATUS);
+    }
+    (from_iced(i.rflags_read()), from_iced(i.rflags_modified()))
+}
+
+/// Result of [`analyze`]: the flags live immediately after each instruction.
+pub struct Liveness {
+    after: BTreeMap<u32, Flags>,
+}
+
+impl Liveness {
+    /// Flags live immediately after the instruction at `inst_addr`.
+    ///
+    /// Panics if `inst_addr` is not an instruction of the analyzed function
+    /// (a programmer error in the caller).
+    pub fn live_after(&self, inst_addr: u32) -> Flags {
+        *self.after.get(&inst_addr).unwrap_or_else(|| {
+            panic!("live_after: {inst_addr:#x} is not an instruction of the analyzed function")
+        })
+    }
+}
+
+fn successors(t: &Terminator) -> Vec<u32> {
+    match t {
+        Terminator::Fallthrough(x) | Terminator::Jump(x) => vec![*x],
+        Terminator::Branch { taken, not_taken } => vec![*taken, *not_taken],
+        Terminator::Switch { targets, .. } => targets
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// Backward liveness fixed point over `f`. With `live_out_at_exit` the six
+/// status flags are live at function exits; DF always is (see module docs).
+pub fn analyze(f: &Function, live_out_at_exit: bool) -> Liveness {
+    let exit_live = if live_out_at_exit {
+        Flags::ALL
+    } else {
+        Flags::DF
+    };
+    let term_live = |t: &Terminator| match t {
+        Terminator::Ret { .. }
+        | Terminator::TailCall(_)
+        | Terminator::IndirectJump
+        | Terminator::Exit => exit_live,
+        _ => Flags::NONE,
+    };
+
+    // Transfer a block backwards from `out`, returning live-in and
+    // (when `rec` is set) recording live-after for every instruction.
+    let run = |start: u32, out: Flags, rec: Option<&mut BTreeMap<u32, Flags>>| -> Flags {
+        let b = &f.blocks[&start];
+        let mut live = out;
+        let mut rec = rec;
+        for i in b.insts.iter().rev() {
+            if let Some(r) = rec.as_deref_mut() {
+                r.insert(i.ip() as u32, live);
+            }
+            let (uses, defs) = use_def(i);
+            live = (live & !defs) | uses;
+        }
+        live
+    };
+
+    let block_out = |start: u32, live_in: &BTreeMap<u32, Flags>| -> Flags {
+        let t = &f.blocks[&start].term;
+        let mut out = term_live(t);
+        for s in successors(t) {
+            // A successor outside the function would be a discovery bug;
+            // be conservative rather than lose a flag.
+            out |= live_in.get(&s).copied().unwrap_or(Flags::ALL);
+        }
+        out
+    };
+
+    let mut live_in: BTreeMap<u32, Flags> = f.blocks.keys().map(|&k| (k, Flags::NONE)).collect();
+    loop {
+        let mut changed = false;
+        for &start in f.blocks.keys().rev() {
+            let new = run(start, block_out(start, &live_in), None);
+            if new != live_in[&start] {
+                live_in.insert(start, new);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut after = BTreeMap::new();
+    for &start in f.blocks.keys() {
+        run(start, block_out(start, &live_in), Some(&mut after));
+    }
+    Liveness { after }
+}
