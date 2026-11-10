@@ -1,0 +1,9 @@
+[package]
+name = "difftest"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+xrecomp = { path = "../xrecomp" }
+sha1 = "0.10"
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }

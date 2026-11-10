@@ -1,0 +1,201 @@
+/* Shared by the native (-m32) and lifted (64-bit) difftest runners: the
+ * fixed guest layout, the case/result file formats, the initial memory
+ * pattern, and a driver that runs each case in a forked child.
+ *
+ * Case file (little-endian):
+ *   "UC2DTC01", u32 ncases, then per case:
+ *   u32 regs[8] (EAX ECX EDX EBX ESP EBP ESI EDI), u32 eflags, u8 fx[512]
+ *   (FXSAVE image), u32 code_len, u8 code[code_len], u32 nmem, then nmem x
+ *   (u32 addr, u32 len, u8 bytes[len]) written over the data/stack pattern.
+ * Result file:
+ *   "UC2DTR01", u32 ncases, then per case:
+ *   u32 status (DT_OK, DT_SIGNAL+signo, DT_EXIT+code), u32 regs[8],
+ *   u32 eflags, u8 fx[512], u8 data[DT_PAGE], u8 stack[DT_PAGE].
+ *   Fields after status are zero unless status == DT_OK. */
+#ifndef UC2_DIFFTEST_H
+#define UC2_DIFFTEST_H
+
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define DT_DATA 0x00100000u
+#define DT_STACK 0x00200000u
+#define DT_CODE 0x00300000u
+#define DT_PAGE 0x10000u
+
+#define DT_OK 0u
+#define DT_SIGNAL 0x100u
+#define DT_EXIT 0x200u
+#define DT_TIMEOUT_S 10
+
+typedef struct {
+  uint32_t regs[8];
+  uint32_t eflags;
+  uint8_t fx[512];
+} dt_cpu;
+
+typedef struct {
+  uint32_t addr, len;
+  uint8_t *bytes;
+} dt_mem;
+
+typedef struct {
+  dt_cpu cpu;
+  uint32_t code_len;
+  uint8_t *code;
+  uint32_t nmem;
+  dt_mem *mem;
+} dt_case;
+
+typedef struct {
+  uint32_t status;
+  dt_cpu cpu;
+  uint8_t data[DT_PAGE];
+  uint8_t stack[DT_PAGE];
+} dt_result;
+
+static inline void dt_die(const char *what) {
+  perror(what);
+  exit(2);
+}
+
+static inline void dt_read(FILE *f, void *p, size_t n) {
+  if (n && fread(p, 1, n, f) != n) {
+    fprintf(stderr, "difftest: truncated case file\n");
+    exit(2);
+  }
+}
+
+static inline uint32_t dt_read32(FILE *f) {
+  uint8_t b[4];
+  dt_read(f, b, 4);
+  return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+static inline void *dt_alloc(size_t n) {
+  void *p = malloc(n ? n : 1);
+  if (!p) dt_die("malloc");
+  return p;
+}
+
+static inline void dt_write(FILE *f, const void *p, size_t n) {
+  if (n && fwrite(p, 1, n, f) != n) dt_die("write results");
+}
+
+static inline void dt_write32(FILE *f, uint32_t v) {
+  uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+  dt_write(f, b, 4);
+}
+
+static inline void dt_read_cpu(FILE *f, dt_cpu *c) {
+  for (int i = 0; i < 8; i++) c->regs[i] = dt_read32(f);
+  c->eflags = dt_read32(f);
+  dt_read(f, c->fx, 512);
+}
+
+static inline dt_case *dt_read_cases(const char *path, uint32_t *n) {
+  FILE *f = fopen(path, "rb");
+  if (!f) dt_die(path);
+  char magic[8];
+  dt_read(f, magic, 8);
+  if (memcmp(magic, "UC2DTC01", 8) != 0) {
+    fprintf(stderr, "difftest: bad case file magic\n");
+    exit(2);
+  }
+  *n = dt_read32(f);
+  dt_case *cs = dt_alloc(sizeof(dt_case) * *n);
+  for (uint32_t k = 0; k < *n; k++) {
+    dt_case *c = &cs[k];
+    dt_read_cpu(f, &c->cpu);
+    c->code_len = dt_read32(f);
+    c->code = dt_alloc(c->code_len);
+    dt_read(f, c->code, c->code_len);
+    c->nmem = dt_read32(f);
+    c->mem = dt_alloc(sizeof(dt_mem) * c->nmem);
+    for (uint32_t m = 0; m < c->nmem; m++) {
+      c->mem[m].addr = dt_read32(f);
+      c->mem[m].len = dt_read32(f);
+      c->mem[m].bytes = dt_alloc(c->mem[m].len);
+      dt_read(f, c->mem[m].bytes, c->mem[m].len);
+    }
+  }
+  fclose(f);
+  return cs;
+}
+
+/* Deterministic initial contents of the data and stack pages. */
+static inline uint8_t dt_pattern(uint32_t page, uint32_t off) {
+  uint32_t x = (page ^ off) * 0x9E3779B1u;
+  return (uint8_t)(x >> 24);
+}
+
+/* Fills data/stack (host pointers to the guest pages) with the pattern,
+ * applies the case's memory overrides, copies the code to `code`. The
+ * case writer guarantees every override lies within data or stack. */
+static inline void dt_setup_memory(uint8_t *data, uint8_t *stack, uint8_t *code, const dt_case *c) {
+  for (uint32_t i = 0; i < DT_PAGE; i++) {
+    data[i] = dt_pattern(DT_DATA, i);
+    stack[i] = dt_pattern(DT_STACK, i);
+  }
+  for (uint32_t m = 0; m < c->nmem; m++) {
+    const dt_mem *mm = &c->mem[m];
+    uint8_t *dst = mm->addr >= DT_STACK ? stack + (mm->addr - DT_STACK) : data + (mm->addr - DT_DATA);
+    memcpy(dst, mm->bytes, mm->len);
+  }
+  memcpy(code, c->code, c->code_len);
+}
+
+/* Runs one case in the child; fills r->cpu (status is set by the driver). */
+typedef void (*dt_run_fn)(const dt_case *c, uint32_t index, dt_result *r);
+
+/* main() of both runners: argv[1] = case file, argv[2] = result file. Each
+ * case runs in a forked child (so a crash or hang affects only that case)
+ * that writes its result into a shared page. */
+static inline int dt_main(int argc, char **argv, dt_run_fn run) {
+  if (argc != 3) {
+    fprintf(stderr, "usage: %s CASES RESULTS\n", argv[0]);
+    return 2;
+  }
+  uint32_t n;
+  dt_case *cs = dt_read_cases(argv[1], &n);
+  dt_result *shared = mmap(NULL, sizeof(dt_result), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (shared == MAP_FAILED) dt_die("mmap result");
+  FILE *out = fopen(argv[2], "wb");
+  if (!out) dt_die(argv[2]);
+  dt_write(out, "UC2DTR01", 8);
+  dt_write32(out, n);
+  for (uint32_t k = 0; k < n; k++) {
+    memset(shared, 0, sizeof *shared);
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid < 0) dt_die("fork");
+    if (pid == 0) {
+      alarm(DT_TIMEOUT_S);
+      run(&cs[k], k, shared);
+      _exit(0);
+    }
+    int st;
+    if (waitpid(pid, &st, 0) != pid) dt_die("waitpid");
+    uint32_t status = WIFSIGNALED(st) ? DT_SIGNAL + (uint32_t)WTERMSIG(st)
+                      : WEXITSTATUS(st) ? DT_EXIT + (uint32_t)WEXITSTATUS(st)
+                                        : DT_OK;
+    if (status != DT_OK) memset(shared, 0, sizeof *shared);
+    dt_write32(out, status);
+    for (int i = 0; i < 8; i++) dt_write32(out, shared->cpu.regs[i]);
+    dt_write32(out, shared->cpu.eflags);
+    dt_write(out, shared->cpu.fx, 512);
+    dt_write(out, shared->data, DT_PAGE);
+    dt_write(out, shared->stack, DT_PAGE);
+  }
+  if (fclose(out) != 0) dt_die("close results");
+  return 0;
+}
+
+#endif

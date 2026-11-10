@@ -1,0 +1,142 @@
+//! Differential testing of lifted code against the real CPU.
+//!
+//! A [`Case`] is a snippet of 32-bit guest code plus an initial CPU state and
+//! memory. [`run_cases`] runs every case twice — natively in a `-m32`
+//! process (`harness/native32.c`, `harness/native32_tramp.S`) and as C from
+//! the lifter in a 64-bit process (`harness/lifted_main.c`) — and compares
+//! GPRs, `EFLAGS & flags_mask`, the data and stack pages, x87 (FCW, TOP,
+//! C0–C3, tag byte, non-empty ST(i)), XMM0–7 and MXCSR.
+//!
+//! Layout: data page [`DATA`], stack page [`STACK`] (64 KiB each, patterned),
+//! code at [`CODE`]. All cases share the code address; each case is lifted
+//! into its own C function `dt_case_<index>` via
+//! [`xrecomp::lift::lift_snippet_named`], and one runner binary per call
+//! dispatches by case index. Each case runs in a forked child, so a crash or
+//! hang (10 s) is reported as a `status` mismatch for that case only.
+//!
+//! Module split: `case` (model, defaults, file formats), `compile` (building
+//! runners into `target/difftest/<hash>/`), `compare` ([`Mismatch`]).
+
+mod case;
+mod compare;
+mod compile;
+
+pub use case::{
+    CODE, Case, CpuState, DATA, PAGE, STACK, STATUS_FLAGS, case_from_asm, case_from_bytes,
+    default_flags_mask,
+};
+pub use compare::Mismatch;
+pub use compile::native_available;
+
+use std::path::Path;
+use std::process::{Command, Output};
+use xrecomp::lift::{LiftCtx, lift_snippet_named};
+
+/// Options for [`run_cases_with`].
+#[derive(Clone, Debug, Default)]
+pub struct RunOpts {
+    /// Flip bit 0 of register `.1` (EAX = 0 … EDI = 7) in the lifted result
+    /// of case `.0`: proves the comparer can fail.
+    pub corrupt_lifted_reg: Option<(usize, usize)>,
+}
+
+/// [`run_cases_with`] with default options.
+pub fn run_cases(cases: &[Case]) -> Vec<Mismatch> {
+    run_cases_with(cases, &RunOpts::default())
+}
+
+/// The C file of all cases' lifted functions plus the dispatch table, and
+/// for each case a note naming any instructions the lifter left
+/// unimplemented.
+fn generate_c(cases: &[Case]) -> (String, Vec<Option<String>>) {
+    let mut c = String::from("#include <uc2rt/guest.h>\n\n");
+    let mut notes = Vec::with_capacity(cases.len());
+    for (k, case) in cases.iter().enumerate() {
+        let cx = LiftCtx::default();
+        let f = lift_snippet_named(&case.code, CODE, &format!("dt_case_{k}"), &cx)
+            .unwrap_or_else(|e| panic!("case {:?}: lift failed: {e}", case.name));
+        c += &format!("/* case {k}: {} */\n{f}\n", case.name.replace("*/", "* /"));
+        let unimpl = cx.unimpl.borrow();
+        notes.push((!unimpl.is_empty()).then(|| {
+            let names: Vec<&str> = unimpl.keys().map(String::as_str).collect();
+            format!("lifter emitted uc2_unimpl for {}", names.join(", "))
+        }));
+    }
+    c += "const uc2_fn uc2dt_case_fns[] = {\n";
+    for k in 0..cases.len() {
+        c += &format!("  dt_case_{k},\n");
+    }
+    c += &format!("}};\nconst uint32_t uc2dt_case_count = {};\n", cases.len());
+    (c, notes)
+}
+
+fn wait(what: &str, child: std::io::Result<std::process::Child>) -> Output {
+    let out = child
+        .and_then(|c| c.wait_with_output())
+        .unwrap_or_else(|e| panic!("cannot run the {what} runner: {e}"));
+    if !out.stderr.is_empty() {
+        eprintln!(
+            "difftest: {what} runner stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(
+        out.status.success(),
+        "{what} runner failed ({})",
+        out.status
+    );
+    out
+}
+
+fn spawn(bin: &Path, cases: &Path, results: &Path) -> std::io::Result<std::process::Child> {
+    Command::new(bin)
+        .arg(cases)
+        .arg(results)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+}
+
+/// Runs every case natively and lifted and returns all mismatches (empty if
+/// they agree). Builds the runners once per call (cached by content hash).
+/// Panics if a runner cannot be built or run — a harness or lifter bug, not
+/// a mismatch.
+pub fn run_cases_with(cases: &[Case], opts: &RunOpts) -> Vec<Mismatch> {
+    if cases.is_empty() {
+        return Vec::new();
+    }
+    let native = compile::native_runner().unwrap_or_else(|e| panic!("{e}"));
+    let (cases_c, notes) = generate_c(cases);
+    let lifted = compile::lifted_runner(&cases_c).unwrap_or_else(|e| panic!("{e}"));
+
+    let dir = lifted.parent().expect("runner directory");
+    let tag = compile::unique("run");
+    let input = dir.join(format!("{tag}.cases"));
+    let (nres, lres) = (
+        dir.join(format!("{tag}.native")),
+        dir.join(format!("{tag}.lifted")),
+    );
+    compile::write_atomic(&input, &case::encode_cases(cases)).unwrap_or_else(|e| panic!("{e}"));
+    let nchild = spawn(&native, &input, &nres);
+    let lchild = spawn(&lifted, &input, &lres);
+    wait("native", nchild);
+    wait("lifted", lchild);
+    let load = |p: &Path, what: &str| {
+        let bytes = std::fs::read(p).unwrap_or_else(|e| panic!("cannot read {what} results: {e}"));
+        let _ = std::fs::remove_file(p);
+        case::decode_results(&bytes, cases.len())
+            .unwrap_or_else(|| panic!("malformed {what} result file"))
+    };
+    let n = load(&nres, "native");
+    let mut l = load(&lres, "lifted");
+    let _ = std::fs::remove_file(&input);
+
+    if let Some((k, r)) = opts.corrupt_lifted_reg {
+        l[k].cpu.regs[r] ^= 1;
+    }
+    cases
+        .iter()
+        .enumerate()
+        .flat_map(|(k, c)| compare::compare(c, &n[k], &l[k], notes[k].as_deref()))
+        .collect()
+}

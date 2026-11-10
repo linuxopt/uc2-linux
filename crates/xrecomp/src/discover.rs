@@ -602,3 +602,95 @@ pub fn discover(img: &dyn Image, extra_entries: &[u32], hints: &[u32]) -> Progra
         rejected_seeds,
     }
 }
+
+/// The CFG of a self-contained code snippet at `va` (difftest cases): plain
+/// recursive descent over exactly `code`, with no seed heuristics or jump
+/// tables. Any edge or fall-through to `va + code.len()` ends the snippet
+/// (`Terminator::Exit`; a `Branch` to it targets an empty `Exit` block
+/// there). An edge outside `[va, va + len]`, or an undecodable or truncated
+/// instruction, ends its block with `Halt`. Calls do not end blocks.
+pub fn discover_snippet(code: &[u8], va: u32) -> Function {
+    let end = va.wrapping_add(code.len() as u32);
+    let img = crate::image::TestImage {
+        code: vec![(va, code.to_vec())],
+        data: vec![],
+        entry: va,
+    };
+    let in_range = |t: u32| (va..=end).contains(&t);
+    let mut insts: HashMap<u32, Instruction> = HashMap::new();
+    let mut ends: HashMap<u32, Terminator> = HashMap::new();
+    let mut leaders = BTreeSet::from([va]);
+    let mut work = vec![va];
+    while let Some(start) = work.pop() {
+        let mut a = start;
+        while a != end {
+            if insts.contains_key(&a) {
+                // Reached already-decoded code: it starts a block.
+                leaders.insert(a);
+                break;
+            }
+            let Some(i) = decode(&img, a) else { break };
+            insts.insert(a, i);
+            let next = i.next_ip32();
+            let mut leader = |t: u32| {
+                if leaders.insert(t) {
+                    work.push(t);
+                }
+            };
+            let term = match classify(&img, &i) {
+                Flow::Next | Flow::Call(_) if next == end => Some(Terminator::Exit),
+                Flow::Next | Flow::Call(_) => None,
+                Flow::Jump(t) if t == end => Some(Terminator::Exit),
+                Flow::Jump(t) if in_range(t) => {
+                    leader(t);
+                    Some(Terminator::Jump(t))
+                }
+                Flow::Cond(t) if in_range(t) && in_range(next) => {
+                    leader(t);
+                    leader(next);
+                    Some(Terminator::Branch {
+                        taken: t,
+                        not_taken: next,
+                    })
+                }
+                Flow::Jump(_) | Flow::Cond(_) | Flow::Halt => Some(Terminator::Halt),
+                Flow::Switch(_) | Flow::Indirect => Some(Terminator::IndirectJump),
+                Flow::Ret(pop) => Some(Terminator::Ret { pop }),
+            };
+            if let Some(t) = term {
+                ends.insert(a, t);
+                break;
+            }
+            a = next;
+        }
+    }
+
+    let mut blocks = BTreeMap::new();
+    for &l in &leaders {
+        let mut b = Block {
+            start: l,
+            insts: Vec::new(),
+            term: if l == end {
+                Terminator::Exit
+            } else {
+                Terminator::Halt
+            },
+        };
+        let mut a = l;
+        while let Some(i) = insts.get(&a) {
+            b.insts.push(*i);
+            if let Some(t) = ends.get(&a) {
+                b.term = t.clone();
+                break;
+            }
+            let n = i.next_ip32();
+            if leaders.contains(&n) {
+                b.term = Terminator::Fallthrough(n);
+                break;
+            }
+            a = n;
+        }
+        blocks.insert(l, b);
+    }
+    Function { start: va, blocks }
+}

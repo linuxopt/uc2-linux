@@ -1,0 +1,125 @@
+use iced_x86::code_asm::*;
+use std::collections::BTreeMap;
+use xrecomp::discover::discover;
+use xrecomp::image::TestImage;
+use xrecomp::lift::{LiftCtx, lift_function, lift_snippet, lift_snippet_named};
+use xrecomp::profile::{FuncInfo, Profile};
+
+const VA: u32 = 0x0030_0000;
+
+fn asm(f: impl FnOnce(&mut CodeAssembler)) -> Vec<u8> {
+    let mut a = CodeAssembler::new(32).unwrap();
+    f(&mut a);
+    a.assemble(VA as u64).unwrap()
+}
+
+#[test]
+fn add_eax_ecx_golden() {
+    let code = asm(|a| a.add(eax, ecx).unwrap());
+    let c = lift_snippet(&code, VA).unwrap();
+    let want = "\
+void f_00300000(GuestContext *ctx) {
+  (void)ctx;
+  /* 00300000: add eax,ecx */
+  {
+    uint32_t a = ctx->r[EAX], b = ctx->r[ECX], r = a + b;
+    ctx->r[EAX] = r;
+    ctx->cf = r < a;
+    ctx->pf = uc2_parity(r);
+    ctx->af = ((a ^ b ^ r) >> 4) & 1;
+    ctx->zf = r == 0;
+    ctx->sf = (r >> 31) & 1;
+    ctx->of = ((~(a ^ b) & (a ^ r)) >> 31) & 1;
+  }
+  return;
+}
+";
+    assert_eq!(c, want);
+}
+
+#[test]
+fn flags_killed_by_a_later_add_are_not_emitted() {
+    let code = asm(|a| {
+        a.add(eax, ecx).unwrap();
+        a.add(eax, edx).unwrap();
+    });
+    let c = lift_snippet(&code, VA).unwrap();
+    assert_eq!(c.matches("ctx->zf =").count(), 1, "{c}");
+    assert_eq!(c.matches("ctx->cf =").count(), 1, "{c}");
+}
+
+#[test]
+fn unsupported_instruction_emits_unimpl_and_is_counted() {
+    let code = asm(|a| {
+        a.imul_2(eax, ecx).unwrap();
+        a.imul_2(edx, ecx).unwrap();
+        a.nop().unwrap();
+    });
+    let lcx = LiftCtx::default();
+    let c = lift_snippet_named(&code, VA, "case_7", &lcx).unwrap();
+    assert!(c.starts_with("void case_7(GuestContext *ctx) {"), "{c}");
+    assert!(c.contains("uc2_unimpl(ctx, 0x00300000u, \"Imul\");"), "{c}");
+    assert_eq!(lcx.unimpl.borrow().get("Imul"), Some(&2));
+}
+
+#[test]
+fn function_flags_dead_at_ret_unless_profile_says_live_out() {
+    let code = asm(|a| {
+        a.add(eax, ecx).unwrap();
+        a.ret().unwrap();
+    });
+    let img = TestImage {
+        code: vec![(VA, code)],
+        data: vec![],
+        entry: VA,
+    };
+    let p = discover(&img, &[], &[]);
+    let f = &p.functions[&VA];
+
+    let lcx = LiftCtx::default();
+    let c = lift_function(&p, f, &lcx).unwrap();
+    assert!(c.starts_with("void f_00300000(GuestContext *ctx) {"), "{c}");
+    assert!(!c.contains("ctx->zf"), "flags are dead at ret: {c}");
+
+    let profile = Profile {
+        name: "t".into(),
+        xbe_sha1: "00".into(),
+        code_sections: vec![],
+        extra_entries: vec![],
+        functions: BTreeMap::from([(
+            VA,
+            FuncInfo {
+                name: "f".into(),
+                flags_live_out: true,
+            },
+        )]),
+    };
+    let lcx = LiftCtx {
+        profile: Some(&profile),
+        ..LiftCtx::default()
+    };
+    let c = lift_function(&p, f, &lcx).unwrap();
+    assert!(c.contains("ctx->zf = r == 0;"), "{c}");
+}
+
+#[test]
+fn loop_edge_emits_label_and_goto() {
+    let code = asm(|a| {
+        let mut top = a.create_label();
+        a.set_label(&mut top).unwrap();
+        a.nop().unwrap();
+        a.jmp(top).unwrap();
+    });
+    let c = lift_snippet(&code, VA).unwrap();
+    assert!(c.contains("L_00300000:"), "{c}");
+    assert!(c.contains("goto L_00300000;"), "{c}");
+}
+
+#[test]
+fn labels_only_for_goto_targets() {
+    let code = asm(|a| {
+        a.mov(eax, ebx).unwrap();
+    });
+    let c = lift_snippet(&code, VA).unwrap();
+    assert!(!c.contains("L_"), "{c}");
+}
