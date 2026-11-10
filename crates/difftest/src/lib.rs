@@ -11,10 +11,11 @@
 //! the same way.
 //!
 //! Layout: data page [`DATA`], stack page [`STACK`] (64 KiB each, patterned),
-//! code at [`CODE`]. All cases share the code address; each case is lifted
-//! into its own C function `dt_case_<index>` via
-//! [`xrecomp::lift::lift_snippet_named`], and one runner binary per call
-//! dispatches by case index. Each case runs in a forked child, so a crash or
+//! code at [`CODE`]. All cases share the code address; each distinct code
+//! is lifted once into a C function `dt_fn_<n>` via
+//! [`xrecomp::lift::lift_snippet_named`] (cases differing only in their
+//! initial state share it), and one runner binary per call dispatches by
+//! case index. Each case runs in a forked child, so a crash or
 //! hang (10 s) is reported as a `status` mismatch for that case only.
 //!
 //! Module split: `case` (model, defaults, file formats), `compile` (building
@@ -31,6 +32,7 @@ pub use case::{
 pub use compare::Mismatch;
 pub use compile::native_available;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
 use xrecomp::lift::{LiftCtx, lift_snippet_named};
@@ -48,29 +50,36 @@ pub fn run_cases(cases: &[Case]) -> Vec<Mismatch> {
     run_cases_with(cases, &RunOpts::default())
 }
 
-/// The C file of all cases' lifted functions plus the dispatch table, and
+/// The C file of the cases' lifted functions plus the dispatch table, and
 /// for each case a note naming any instructions the lifter left
-/// unimplemented.
+/// unimplemented. Cases with identical code share one function.
 fn generate_c(cases: &[Case]) -> (String, Vec<Option<String>>) {
     let mut c = String::from("#include <uc2rt/guest.h>\n\n");
-    let mut notes = Vec::with_capacity(cases.len());
-    for (k, case) in cases.iter().enumerate() {
-        let cx = LiftCtx::default();
-        let f = lift_snippet_named(&case.code, CODE, &format!("dt_case_{k}"), &cx)
-            .unwrap_or_else(|e| panic!("case {:?}: lift failed: {e}", case.name));
-        c += &format!("/* case {k}: {} */\n{f}\n", case.name.replace("*/", "* /"));
-        let unimpl = cx.unimpl.borrow();
-        notes.push((!unimpl.is_empty()).then(|| {
-            let names: Vec<&str> = unimpl.keys().map(String::as_str).collect();
-            format!("lifter emitted uc2_unimpl for {}", names.join(", "))
-        }));
+    let mut fn_notes: Vec<Option<String>> = Vec::new();
+    let mut by_code: HashMap<&[u8], usize> = HashMap::new();
+    let mut table = Vec::with_capacity(cases.len());
+    for case in cases {
+        let f = *by_code.entry(&case.code).or_insert_with(|| {
+            let f = fn_notes.len();
+            let cx = LiftCtx::default();
+            let body = lift_snippet_named(&case.code, CODE, &format!("dt_fn_{f}"), &cx)
+                .unwrap_or_else(|e| panic!("case {:?}: lift failed: {e}", case.name));
+            c += &format!("/* {} */\n{body}\n", case.name.replace("*/", "* /"));
+            let unimpl = cx.unimpl.borrow();
+            fn_notes.push((!unimpl.is_empty()).then(|| {
+                let names: Vec<&str> = unimpl.keys().map(String::as_str).collect();
+                format!("lifter emitted uc2_unimpl for {}", names.join(", "))
+            }));
+            f
+        });
+        table.push(f);
     }
     c += "const uc2_fn uc2dt_case_fns[] = {\n";
-    for k in 0..cases.len() {
-        c += &format!("  dt_case_{k},\n");
+    for f in &table {
+        c += &format!("  dt_fn_{f},\n");
     }
     c += &format!("}};\nconst uint32_t uc2dt_case_count = {};\n", cases.len());
-    (c, notes)
+    (c, table.iter().map(|&f| fn_notes[f].clone()).collect())
 }
 
 fn wait(what: &str, child: std::io::Result<std::process::Child>) -> Output {

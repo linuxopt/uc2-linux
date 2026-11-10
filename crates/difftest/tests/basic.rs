@@ -105,14 +105,14 @@ fn comparer_detects_a_corrupted_register() {
 fn unimplemented_instruction_is_reported_not_fatal() {
     require_native!();
     let cases = vec![
-        case_from_asm("imul eax, ecx", |a| a.imul_2(eax, ecx)),
+        case_from_asm("daa", |a| a.daa()),
         case_from_asm("nop", |a| a.nop()),
     ];
     let m = run_cases(&cases);
     assert_eq!(m.len(), 1, "{m:#?}");
-    assert_eq!(m[0].case, "imul eax, ecx");
+    assert_eq!(m[0].case, "daa");
     assert_eq!(m[0].field, "status");
-    assert!(m[0].lifted.contains("Imul"), "{:#?}", m[0]);
+    assert!(m[0].lifted.contains("Daa"), "{:#?}", m[0]);
 }
 
 #[test]

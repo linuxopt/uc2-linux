@@ -26,7 +26,9 @@ extern const uint32_t uc2dt_case_count;
 static void load_ctx(GuestContext *ctx, const dt_cpu *c) {
   memset(ctx, 0, sizeof *ctx);
   memcpy(ctx->r, c->regs, sizeof ctx->r);
-  uc2_eflags_set(ctx, c->eflags);
+  /* IF (bit 9): user-mode code runs with IF=1 and popfd cannot clear it,
+   * so the native guest sees it in pushfd images. */
+  uc2_eflags_set(ctx, c->eflags | 0x200u);
   const uint8_t *fx = c->fx;
   memcpy(&ctx->fcw, fx + 0, 2);
   memcpy(&ctx->fsw, fx + 2, 2);
