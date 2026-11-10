@@ -1073,13 +1073,33 @@ fn stack() {
     check("stack", &cases);
 }
 
+/// `enter size, L` with nesting levels L > 0 (SDM: push EBP; copy L-1
+/// frame pointers from [EBP-4], [EBP-8], …; push the new frame pointer).
+/// The enclosing frames' pointers are prepared below EBP; with EBP = ESP the
+/// copies read slots the instruction itself has just pushed.
 #[test]
-fn enter_with_nesting_is_unimplemented() {
+fn enter_with_nesting() {
     require_native!();
-    let c = case_from_asm("enter 8,1", |a| a.enter(8, 1));
-    let m = run_cases(&[c]);
-    assert_eq!(m.len(), 1, "{m:#?}");
-    assert!(m[0].lifted.contains("Enter"), "{m:#?}");
+    let frame = STACK + 0xE000;
+    let mut cases = Vec::new();
+    for level in [1u8, 2, 3, 5, 31, 33] {
+        for size in [0u16, 0x18] {
+            for base in [frame, ESP_BASE] {
+                let name = format!("enter {size:#x},{level} ebp={base:#x}");
+                let mut c =
+                    case_from_bytes(&name, vec![0xC8, size as u8, (size >> 8) as u8, level]);
+                c.init.regs[EBP] = base;
+                if base == frame {
+                    for k in 1..32u32 {
+                        let v = 0xF00D_0000 | k;
+                        c.mem.push((frame - 4 * k, v.to_le_bytes().to_vec()));
+                    }
+                }
+                cases.push(c);
+            }
+        }
+    }
+    check("enter_with_nesting", &cases);
 }
 
 // ---- dead flags ----------------------------------------------------------------------------

@@ -271,20 +271,42 @@ pub(super) fn leave(i: &Instruction) -> Option<String> {
     )
 }
 
-/// `enter size, 0` (32-bit). Nesting levels (mod 32) above 0 are not
-/// supported.
+/// `enter size, L` (32-bit), the nesting level L taken mod 32 as by the
+/// CPU. As in the SDM: push EBP; frame = ESP; for k = 1..L-1 push the dword
+/// at EBP - 4k; if L > 0 push frame; EBP = frame; ESP -= size. The copies
+/// are sequential, so a slot pushed earlier is read back if it overlaps.
 pub(super) fn enter(i: &Instruction) -> Option<String> {
-    if i.code() != Code::Enterd_imm16_imm8 || i.immediate8_2nd() & 31 != 0 {
+    if i.code() != Code::Enterd_imm16_imm8 {
         return None;
     }
     let size = i.immediate16();
+    let level = i.immediate8_2nd() & 31;
     let mut c = C::new();
-    c.line("ctx->r[ESP] -= 4u;");
-    c.line("M32(ctx->r[ESP]) = ctx->r[EBP];");
-    c.line("ctx->r[EBP] = ctx->r[ESP];");
-    if size != 0 {
-        c.line(&format!("ctx->r[ESP] -= {size:#x}u;"));
+    if level == 0 {
+        c.line("ctx->r[ESP] -= 4u;");
+        c.line("M32(ctx->r[ESP]) = ctx->r[EBP];");
+        c.line("ctx->r[EBP] = ctx->r[ESP];");
+        if size != 0 {
+            c.line(&format!("ctx->r[ESP] -= {size:#x}u;"));
+        }
+        return c.done();
     }
+    c.open("");
+    c.line("uint32_t t = ctx->r[ESP] - 4u;");
+    c.line("M32(t) = ctx->r[EBP];");
+    c.line("uint32_t frame = t;");
+    for k in 1..level as u32 {
+        c.line("t -= 4u;");
+        c.line(&format!(
+            "M32(t) = M32((uint32_t)(ctx->r[EBP] - {:#x}u));",
+            4 * k
+        ));
+    }
+    c.line("t -= 4u;");
+    c.line("M32(t) = frame;");
+    c.line("ctx->r[EBP] = frame;");
+    c.line(&format!("ctx->r[ESP] = t - {size:#x}u;"));
+    c.close();
     c.done()
 }
 
