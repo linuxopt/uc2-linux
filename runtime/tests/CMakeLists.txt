@@ -15,11 +15,24 @@ add_library(fake_game SHARED fake_game.c)
 target_link_libraries(fake_game PRIVATE uc2rt)
 target_compile_options(fake_game PRIVATE -std=c11 -Wall -Wextra -Werror)
 target_include_directories(fake_game PRIVATE ${CMAKE_SOURCE_DIR}/include)
+# Same stand-in with a wrong ABI value, and with no ABI symbol: both must be refused (exit 2).
+foreach(variant badabi noabi)
+  add_library(fake_game_${variant} SHARED fake_game.c)
+  target_link_libraries(fake_game_${variant} PRIVATE uc2rt)
+  target_compile_options(fake_game_${variant} PRIVATE -std=c11 -Wall -Wextra -Werror)
+  target_include_directories(fake_game_${variant} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+endforeach()
+target_compile_definitions(fake_game_badabi PRIVATE FAKE_ABI=99)
+target_compile_definitions(fake_game_noabi PRIVATE FAKE_NO_ABI_SYMBOL)
+add_test(NAME uc2_run_rejects_wrong_abi
+         COMMAND sh -c "out=$($<TARGET_FILE:uc2-run> --game $<TARGET_FILE:fake_game_badabi> --info 2>&1); rc=$?; echo \"$out\"; [ $rc -eq 2 ] && echo \"$out\" | grep -q 'game library ABI 99 does not match runtime ABI 2; rebuild with scripts/build-game.sh'")
+add_test(NAME uc2_run_rejects_missing_abi_symbol
+         COMMAND sh -c "out=$($<TARGET_FILE:uc2-run> --game $<TARGET_FILE:fake_game_noabi> --info 2>&1); rc=$?; echo \"$out\"; [ $rc -eq 2 ] && echo \"$out\" | grep -q 'has no ABI version symbol'")
+
 add_test(NAME uc2_run_info COMMAND uc2-run --game $<TARGET_FILE:fake_game> --info)
 set_tests_properties(uc2_run_info PROPERTIES
     PASS_REGULAR_EXPRESSION "^functions=2 abi=2\n")
 add_test(NAME uc2_run_not_implemented COMMAND uc2-run --game $<TARGET_FILE:fake_game>)
 set_tests_properties(uc2_run_not_implemented PROPERTIES
     PASS_REGULAR_EXPRESSION "not implemented yet \\(Task 9\\)")
-add_test(NAME uc2_run_bad_game COMMAND uc2-run --game /nonexistent/x.so --info)
-set_tests_properties(uc2_run_bad_game PROPERTIES WILL_FAIL TRUE)
+add_test(NAME uc2_run_bad_game COMMAND sh -c "$<TARGET_FILE:uc2-run> --game /nonexistent/x.so --info; [ $? -eq 2 ]")

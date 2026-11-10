@@ -16,19 +16,22 @@ jobs="$(nproc)"
 
 # 1. The runtime library (no tests: no Catch2 fetch needed).
 rt="$build/runtime-lib"
+# Output is kept in a log and shown only when a step fails.
+quiet() { local log="$1"; shift; "$@" >"$log" 2>&1 || { cat "$log" >&2; echo "FAIL: $*" >&2; return 1; }; }
+mkdir -p "$rt"
 gen=(); command -v ninja >/dev/null && gen=(-G Ninja)
-cmake -S "$root/runtime" -B "$rt" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DUC2_BUILD_TESTS=OFF >/dev/null
-cmake --build "$rt" -j"$jobs" --target uc2rt uc2-run >/dev/null
+quiet "$rt/configure.log" cmake -S "$root/runtime" -B "$rt" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DUC2_BUILD_TESTS=OFF
+quiet "$rt/build.log" cmake --build "$rt" -j"$jobs" --target uc2rt uc2-run
 
 # 2. The release recompiler (cargo is a no-op when it is up to date).
-cargo build --release -p xrecomp --manifest-path "$root/Cargo.toml" >/dev/null
+quiet "$rt/cargo.log" cargo build --release -p xrecomp --manifest-path "$root/Cargo.toml"
 xrecomp="$root/target/release/xrecomp"
 [ -x "$xrecomp" ] || xrecomp="$(cargo metadata --manifest-path "$root/Cargo.toml" --format-version 1 --no-deps |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/xrecomp"
 
-# 3. Lift. Exit 3 means some instructions are unimplemented: the output is
-# still written, but a game built from it would not be complete.
+# 3. Lift. xrecomp exits 3 when some instructions are unimplemented (it still
+# writes its output); under `set -e` that aborts this script loudly here.
 rm -rf -- "$out/gen" "$out/obj"
 "$xrecomp" lift "$iso" -o "$out/gen" --check-ret
 

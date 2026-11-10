@@ -288,6 +288,8 @@ pub fn emit_with_threads(
     }
     fc += "};\n";
     let _ = writeln!(fc, "const uint32_t uc2_func_count = {};", funcs.len());
+    // The guest.h this game was compiled against; the runtime refuses a mismatch (R6).
+    fc += "const uint32_t uc2_game_abi_version = UC2RT_ABI_VERSION;\n";
     write_atomic(&out.join("functions.c"), &fc)?;
 
     let mut sym = String::new();

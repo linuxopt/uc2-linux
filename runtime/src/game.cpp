@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 
 #include <cstdio>
+#include <string>
 
 #include <uc2rt/guest.h>
 #include <uc2rt/uc2fs.h>
@@ -22,6 +23,20 @@ bool game_open(const std::string &path, GameLib &out, std::string &err) {
     dlclose(h);
     return false;
   }
+  void *abi = dlsym(h, "uc2_game_abi_version");
+  if (!abi) {
+    err = path + " has no ABI version symbol (uc2_game_abi_version); rebuild with scripts/build-game.sh";
+    dlclose(h);
+    return false;
+  }
+  uint32_t game_abi = *static_cast<const uint32_t *>(abi);
+  if (game_abi != UC2RT_ABI_VERSION) {
+    err = "game library ABI " + std::to_string(game_abi) + " does not match runtime ABI " +
+          std::to_string(UC2RT_ABI_VERSION) + "; rebuild with scripts/build-game.sh";
+    dlclose(h);
+    return false;
+  }
+  out.abi = game_abi;
   out.handle = h;
   out.func_table = table;
   out.func_count = *static_cast<const uint32_t *>(count);

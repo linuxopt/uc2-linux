@@ -425,3 +425,16 @@ fn abi_version_matches_guest_h() {
     assert_eq!(defs.len(), 1, "exactly one UC2RT_ABI_VERSION define");
     assert_eq!(defs[0].trim(), xrecomp::UC2RT_ABI_VERSION.to_string());
 }
+
+/// functions.c carries the header's ABI version at game build time (R6).
+#[test]
+fn functions_c_records_game_abi_version() {
+    let t = tempfile::tempdir().unwrap();
+    let p = program(3);
+    emit(&p, &LiftCtx::default(), t.path(), 500).unwrap();
+    let fc = std::fs::read_to_string(t.path().join("functions.c")).unwrap();
+    assert!(
+        fc.contains("const uint32_t uc2_game_abi_version = UC2RT_ABI_VERSION;\n"),
+        "{fc}"
+    );
+}

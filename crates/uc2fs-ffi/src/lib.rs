@@ -225,7 +225,8 @@ pub unsafe extern "C" fn uc2fs_read(
             if len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(buf.cast::<u8>(), len) } };
         let mut done = 0usize;
         while done < out.len() {
-            match d.fs.read_at(p, off + done as u64, &mut out[done..]) {
+            let Some(at) = off.checked_add(done as u64) else { return -(errno::EINVAL as i64) };
+            match d.fs.read_at(p, at, &mut out[done..]) {
                 Ok(0) => break,
                 Ok(n) => done += n,
                 Err(e) => return -(errno_of(&e) as i64),
@@ -342,7 +343,10 @@ pub unsafe extern "C" fn uc2xbe_section(x: *const Uc2Xbe, i: u32, out: *mut Uc2X
         let raw = if raw_size == 0 {
             std::ptr::null()
         } else {
-            x.xbe.read_va(s.va, raw_size as usize).map_or(std::ptr::null(), |b| b.as_ptr())
+            match x.xbe.read_va(s.va, raw_size as usize) {
+                Some(b) => b.as_ptr(),
+                None => return -errno::EIO,
+            }
         };
         let mut o = Uc2XbeSection { name: [0; 16], va: s.va, vsize: s.vsize, raw, raw_size };
         for (dst, src) in o.name.iter_mut().take(15).zip(s.name.bytes()) {
@@ -458,6 +462,11 @@ mod tests {
         assert_eq!(n, 4);
         assert_eq!(&buf[..4], b"1234");
         assert_eq!(unsafe { uc2fs_read(disc, c("default.xbe").as_ptr(), 8, buf.as_mut_ptr().cast(), 16) }, 0);
+        // A far offset reads nothing (and offsets are added with checked_add).
+        assert_eq!(
+            unsafe { uc2fs_read(disc, c("media/a.bin").as_ptr(), u64::MAX, buf.as_mut_ptr().cast(), 16) },
+            0
+        );
         // Spans a sector boundary.
         let mut big = vec![0u8; 3000];
         let n = unsafe { uc2fs_read(disc, c("media/A.BIN").as_ptr(), 2000, big.as_mut_ptr().cast(), 3000) };

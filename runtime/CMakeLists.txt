@@ -62,6 +62,8 @@ add_library(uc2rt SHARED
     src/log.cpp src/game.cpp src/hooks.cpp)
 target_include_directories(uc2rt PUBLIC include PRIVATE src)
 target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod ${CMAKE_DL_LIBS})
+# Keep the Rust staticlib's symbols internal; only the hooks and UC2RT_API are exported.
+target_link_options(uc2rt PRIVATE -Wl,--exclude-libs,ALL)
 uc2_warnings(uc2rt)
 # The hooks must be visible to the game library; keep C linkage from guest.h.
 set_source_files_properties(src/hooks.cpp PROPERTIES COMPILE_OPTIONS -fvisibility=default)

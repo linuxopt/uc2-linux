@@ -23,10 +23,13 @@ fi
 
 # The M2 runtime: configure, build and ctest the CMake project in the R11 build dir.
 cmake_build="${UC2_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/uc2-native-build}/runtime"
+# Output is kept in a log and shown only when a step fails.
+quiet() { local log="$1"; shift; "$@" >"$log" 2>&1 || { cat "$log" >&2; echo "FAIL: $*" >&2; return 1; }; }
+mkdir -p "$cmake_build"
 gen=(); command -v ninja >/dev/null && gen=(-G Ninja)
-cmake -S "$root/runtime" -B "$cmake_build" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
-cmake --build "$cmake_build" -j"$(nproc)" >/dev/null
+quiet "$cmake_build/configure.log" cmake -S "$root/runtime" -B "$cmake_build" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+quiet "$cmake_build/build.log" cmake --build "$cmake_build" -j"$(nproc)"
 ctest --test-dir "$cmake_build" --output-on-failure -j"$(nproc)"
 
 # Every guest hook is exported from libuc2rt.so with C linkage (no mangled
@@ -37,8 +40,9 @@ for h in uc2_mem uc2_call_indirect uc2_jump_indirect uc2_kernel_call uc2_unimpl 
          uc2_ret_mismatch uc2_hle uc2_set_if; do
   grep -qE " [TB] $h$" <<<"$dsyms" || { echo "hook $h not exported with C linkage from libuc2rt.so" >&2; echo "FAIL"; exit 1; }
 done
-if grep -q '_Z.*uc2_' <<<"$dsyms" || grep -q 'uc2fs_test_\|uc2xbe_test_' <<<"$dsyms"; then
-  echo "libuc2rt.so exports mangled hooks or test-only builders:" >&2; grep -E '_Z.*uc2_|_test_' <<<"$dsyms" >&2
+if grep -qE '_Z.*uc2_|uc2fs_|uc2xbe_|rust_' <<<"$dsyms"; then
+  echo "libuc2rt.so exports mangled hooks, Rust symbols or test-only builders:" >&2
+  grep -E '_Z.*uc2_|uc2fs_|uc2xbe_|rust_' <<<"$dsyms" >&2
   echo "FAIL"; exit 1
 fi
 echo "PASS"

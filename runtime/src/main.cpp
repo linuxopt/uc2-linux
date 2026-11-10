@@ -78,10 +78,10 @@ int main(int argc, char **argv) {
   std::string err;
   if (!uc2rt::game_open(a.game, g, err)) {
     std::fprintf(stderr, "uc2-run: %s\n", err.c_str());
-    return 1;
+    return 2;
   }
-  std::printf("functions=%u abi=%d\n", g.func_count, UC2RT_ABI_VERSION);
-  uc2rt::log("info: functions=%u abi=%d game=%s", g.func_count, UC2RT_ABI_VERSION, a.game.c_str());
+  std::printf("functions=%u abi=%u\n", g.func_count, g.abi);
+  uc2rt::log("info: functions=%u abi=%u game=%s", g.func_count, g.abi, a.game.c_str());
 
   if (!a.iso.empty()) {
     std::string line;
