@@ -14,7 +14,8 @@
 //! atomics and `xchg` with memory (see `atomic`), string instructions
 //! (see `string`), system and privileged instructions as runtime calls
 //! (see `system`; `int3` is `uc2_unimpl(.., "int3")` and ends the path),
-//! and control flow (calls and every terminator, see [`control`]).
+//! the x87 FPU (see `x87`), and control flow (calls and every terminator,
+//! see [`control`]).
 //!
 //! Callees are named `f_%08x`; [`prototypes`] lists the declarations a
 //! function's C needs besides `guest.h` (Task 16 puts the union of them at
@@ -32,6 +33,7 @@ mod int_shift;
 mod operand;
 mod string;
 mod system;
+mod x87;
 
 use crate::discover::{Block, Function, Program, discover_snippet};
 use crate::liveness::{self, Flags};
@@ -189,6 +191,7 @@ fn lift_inst(out: &mut String, i: &Instruction, live: Flags, p: Option<&Program>
         }
         _ if string::is_string(i) => string::lift(i, live),
         _ if system::is_system(i) => system::lift(i),
+        _ if x87::is_x87(i) => x87::lift(i, live),
         _ => int::lift(i, live),
     };
     match body {
