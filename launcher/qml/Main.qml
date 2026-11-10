@@ -1,0 +1,71 @@
+import QtQuick
+import UC2Launcher
+import QtQuick.Controls
+
+ApplicationWindow {
+    id: win
+    width: 1100
+    height: 720
+    minimumWidth: 800
+    minimumHeight: 560
+    visible: true
+    title: "UC2 Native Launcher"
+    color: Theme.background
+
+    // Result of the latest identification; {} until one completes.
+    property var identity: ({})
+    property bool busy: false
+    property string pendingPath: settings.isoPath
+
+    readonly property bool ready: settings.isoPath !== "" && identity.ok === true && identity.supported === true
+
+    Connections {
+        target: identifier
+        function onFinished(result) {
+            win.busy = false
+            win.identity = result
+        }
+    }
+
+    function identify(path) {
+        pendingPath = path
+        busy = true
+        identity = ({})
+        identifier.identify(path)
+    }
+
+    Component.onCompleted: if (settings.isoPath !== "") identify(settings.isoPath)
+
+    Image {
+        id: backdrop
+        anchors.fill: parent
+        source: "qrc:/qt/qml/UC2Launcher/assets/background-default.svg"
+        fillMode: Image.PreserveAspectCrop
+        sourceSize.width: 1920
+        sourceSize.height: 1080
+    }
+
+    Loader {
+        anchors.fill: parent
+        sourceComponent: win.ready ? mainPage : setupPage
+    }
+
+    Component {
+        id: setupPage
+        SetupPage {
+            blurSource: backdrop
+            identity: win.identity
+            busy: win.busy
+            chosenPath: win.pendingPath
+            onPathChosen: path => win.identify(path)
+            onContinueClicked: settings.isoPath = win.pendingPath
+        }
+    }
+    Component {
+        id: mainPage
+        MainPage {
+            blurSource: backdrop
+            gameTitle: win.identity.title || ""
+        }
+    }
+}
