@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=UC2 Native
+Comment=Launcher for the UC2 native static recompilation
+Exec=uc2-launcher
+Icon=uc2-native
+Categories=Game;
+Terminal=false
