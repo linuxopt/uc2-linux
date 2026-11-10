@@ -97,11 +97,469 @@ static inline void uc2_eflags_set(GuestContext *c, uint32_t v) {
 
 /* ---- Host FP control ---------------------------------------------------- */
 
+/* "memory": strict-FP operations (which read the FP environment) are not
+ * moved across the control word change. */
 static inline void uc2_set_host_fcw(uint16_t fcw) {
-  __asm__ volatile("fldcw %0" : : "m"(fcw));
+  __asm__ volatile("fldcw %0" : : "m"(fcw) : "memory");
 }
 static inline void uc2_set_host_mxcsr(uint32_t v) {
   _mm_setcsr(v);
+}
+
+/* ---- x87 helpers ----------------------------------------------------------
+ * Lifted x87 code computes on the host x87: long double is the x87 80-bit
+ * format and the host FCW is the guest FCW (uc2_x87_fldcw), so precision and
+ * rounding control apply. Operations without a C operator are host inline
+ * asm (uc2_fpu_*), so results match the guest bit for bit.
+ *
+ * State: ST(i) = ctx->st[(ctx->ftop + i) & 7]; ctx->ftw bit p = 1 <=>
+ * physical register p is non-empty. ctx->fsw holds C0-C3 and, in bits 0-7,
+ * exception flags raised by this emulation (stack faults) or loaded by
+ * fldenv/frstor; TOP and B in ctx->fsw are ignored (ctx->ftop is TOP).
+ *
+ * Exception flags (IE DE ZE OE UE PE) raised by arithmetic accumulate in the
+ * host FSW, where the host instruction sets them. uc2_x87_fsw composes the
+ * guest FSW from both; whoever exposes guest state (fnstsw/fnstenv/fnsave
+ * here, the runtime at context switches, the difftest runner after a case)
+ * folds the host flags in with it and clears the host's with fnclex.
+ * Host loads and stores of long double values (fldt, fstpt, fld st(i),
+ * fxch) raise no exceptions; conversions from and to m32/m64 (flds, fstps,
+ * ...) raise exactly what the guest instruction's own conversion raises.
+ *
+ * C1 is emulated where it is cheap: 0 after loads, compares, fchs, fabs,
+ * fxch and stack underflow, 1 after stack overflow, the sign for fxam, the
+ * host's value after fsin/fcos/fsincos/fptan/fprem/fprem1. Other
+ * instructions leave it unchanged (on hardware it is the round-up bit).
+ *
+ * Masked stack faults (the only kind: exceptions are never unmasked) follow
+ * the SDM: IE and SF set, C1 = 1 on overflow, 0 on underflow, and the
+ * destination receives the QNaN indefinite. */
+
+#define UC2_FSW_IE 0x0001u
+#define UC2_FSW_SF 0x0040u
+#define UC2_FSW_ES 0x0080u
+#define UC2_FSW_C0 0x0100u
+#define UC2_FSW_C1 0x0200u
+#define UC2_FSW_C2 0x0400u
+#define UC2_FSW_C3 0x4000u
+#define UC2_FSW_CC 0x4700u  /* C0 C1 C2 C3 */
+#define UC2_FSW_B  0x8000u
+
+/* ST(i) as an lvalue. */
+#define UC2_ST(c, i) ((c)->st[((c)->ftop + (uint32_t)(i)) & 7u])
+
+static inline uint32_t uc2_x87_phys(const GuestContext *c, uint32_t i) {
+  return (c->ftop + i) & 7u;
+}
+/* 1 if ST(i) is non-empty. */
+static inline uint32_t uc2_x87_full(const GuestContext *c, uint32_t i) {
+  return ((uint32_t)c->ftw >> uc2_x87_phys(c, i)) & 1u;
+}
+/* The QNaN floating-point indefinite, built from bytes (no host load). */
+static inline long double uc2_x87_indefinite(void) {
+  static const uint8_t b[10] = {0, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF, 0xFF};
+  long double v;
+  memset(&v, 0, sizeof v);
+  memcpy(&v, b, 10);
+  return v;
+}
+static inline void uc2_x87_set_c1(GuestContext *c, uint32_t v) {
+  c->fsw = (uint16_t)((c->fsw & ~UC2_FSW_C1) | (v ? UC2_FSW_C1 : 0u));
+}
+/* C0-C3 := those bits of w. */
+static inline void uc2_x87_set_cc(GuestContext *c, uint32_t w) {
+  c->fsw = (uint16_t)((c->fsw & ~UC2_FSW_CC) | (w & UC2_FSW_CC));
+}
+/* Only the bits of `mask` (within C0-C3) := those bits of w. */
+static inline void uc2_x87_set_cc_bits(GuestContext *c, uint32_t w, uint32_t mask) {
+  c->fsw = (uint16_t)((c->fsw & ~mask) | (w & mask));
+}
+static inline void uc2_x87_stack_fault(GuestContext *c, uint32_t overflow) {
+  c->fsw = (uint16_t)((c->fsw & ~UC2_FSW_C1) | UC2_FSW_IE | UC2_FSW_SF | (overflow ? UC2_FSW_C1 : 0u));
+}
+/* ST(i) := v, tagged non-empty. */
+static inline void uc2_x87_put(GuestContext *c, uint32_t i, long double v) {
+  uint32_t p = uc2_x87_phys(c, i);
+  c->st[p] = v;
+  c->ftw = (uint16_t)(c->ftw | (1u << p));
+}
+/* ST(i), or the indefinite after a stack underflow if it is empty. */
+static inline long double uc2_x87_get(GuestContext *c, uint32_t i) {
+  if (__builtin_expect(uc2_x87_full(c, i), 1)) return UC2_ST(c, i);
+  uc2_x87_stack_fault(c, 0);
+  return uc2_x87_indefinite();
+}
+/* 1 if ST(a) and ST(b) are non-empty; otherwise a stack underflow and 0. */
+static inline uint32_t uc2_x87_have(GuestContext *c, uint32_t a, uint32_t b) {
+  if (__builtin_expect(uc2_x87_full(c, a) & uc2_x87_full(c, b), 1)) return 1;
+  uc2_x87_stack_fault(c, 0);
+  return 0;
+}
+/* uc2_x87_have(a, b) for an operation writing ST(d): on underflow ST(d)
+ * receives the indefinite. */
+static inline uint32_t uc2_x87_need(GuestContext *c, uint32_t d, uint32_t a, uint32_t b) {
+  if (__builtin_expect(uc2_x87_have(c, a, b), 1)) return 1;
+  uc2_x87_put(c, d, uc2_x87_indefinite());
+  return 0;
+}
+/* Push: TOP - 1. Returns 1 if the new ST(0) was empty (now tagged, C1 = 0;
+ * the caller stores the value); on stack overflow ST(0) receives the
+ * indefinite and it returns 0. */
+static inline uint32_t uc2_x87_push(GuestContext *c) {
+  uint32_t p = (c->ftop - 1u) & 7u;
+  c->ftop = p;
+  if (__builtin_expect(!((c->ftw >> p) & 1u), 1)) {
+    c->ftw = (uint16_t)(c->ftw | (1u << p));
+    uc2_x87_set_c1(c, 0);
+    return 1;
+  }
+  uc2_x87_stack_fault(c, 1);
+  c->st[p] = uc2_x87_indefinite();
+  return 0;
+}
+static inline void uc2_x87_pop(GuestContext *c) {
+  c->ftw = (uint16_t)(c->ftw & ~(1u << c->ftop));
+  c->ftop = (c->ftop + 1u) & 7u;
+}
+static inline void uc2_x87_ffree(GuestContext *c, uint32_t i) {
+  c->ftw = (uint16_t)(c->ftw & ~(1u << uc2_x87_phys(c, i)));
+}
+static inline void uc2_x87_fxch(GuestContext *c, uint32_t i) {
+  long double a = uc2_x87_get(c, 0), b = uc2_x87_get(c, i);
+  uc2_x87_put(c, 0, b);
+  uc2_x87_put(c, i, a);
+  uc2_x87_set_c1(c, 0);
+}
+
+/* Host status and control. */
+static inline uint16_t uc2_fpu_fnstsw(void) {
+  uint16_t w;
+  __asm__ volatile("fnstsw %0" : "=a"(w) : : "memory");
+  return w;
+}
+static inline void uc2_fpu_fnclex(void) {
+  __asm__ volatile("fnclex" : : : "memory");
+}
+/* The guest FSW: exception flags, SF and ES from ctx->fsw and the host;
+ * C0-C3 from ctx->fsw; TOP from ctx->ftop; B = ES. */
+static inline uint16_t uc2_x87_fsw(const GuestContext *c) {
+  uint32_t s = ((c->fsw | uc2_fpu_fnstsw()) & 0xFFu) | (c->fsw & UC2_FSW_CC) | ((c->ftop & 7u) << 11);
+  if (s & UC2_FSW_ES) s |= UC2_FSW_B;
+  return (uint16_t)s;
+}
+static inline void uc2_x87_fldcw(GuestContext *c, uint16_t v) {
+  c->fcw = (uint16_t)((v & 0x1F3Fu) | 0x40u);
+  uc2_set_host_fcw(c->fcw);
+}
+static inline void uc2_x87_fnclex(GuestContext *c) {
+  uc2_fpu_fnclex();
+  c->fsw = (uint16_t)(c->fsw & 0x7F00u);
+}
+static inline void uc2_x87_fninit(GuestContext *c) {
+  uc2_x87_fldcw(c, 0x037F);
+  uc2_fpu_fnclex();
+  c->fsw = 0;
+  c->ftw = 0;
+  c->ftop = 0;
+}
+
+/* Host instructions on values (ST(0) = x, ST(1) = y). */
+static inline long double uc2_fpu_fsqrt(long double x) {
+  long double r;
+  __asm__ volatile("fsqrt" : "=t"(r) : "0"(x));
+  return r;
+}
+static inline long double uc2_fpu_frndint(long double x) {
+  long double r;
+  __asm__ volatile("frndint" : "=t"(r) : "0"(x));
+  return r;
+}
+static inline long double uc2_fpu_f2xm1(long double x) {
+  long double r;
+  __asm__ volatile("f2xm1" : "=t"(r) : "0"(x));
+  return r;
+}
+static inline long double uc2_fpu_fscale(long double x, long double y) {
+  long double r;
+  __asm__ volatile("fscale" : "=t"(r) : "0"(x), "u"(y));
+  return r;
+}
+/* atan(y / x), y * log2(x), y * log2(x + 1). */
+static inline long double uc2_fpu_fpatan(long double x, long double y) {
+  long double r;
+  __asm__ volatile("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)");
+  return r;
+}
+static inline long double uc2_fpu_fyl2x(long double x, long double y) {
+  long double r;
+  __asm__ volatile("fyl2x" : "=t"(r) : "0"(x), "u"(y) : "st(1)");
+  return r;
+}
+static inline long double uc2_fpu_fyl2xp1(long double x, long double y) {
+  long double r;
+  __asm__ volatile("fyl2xp1" : "=t"(r) : "0"(x), "u"(y) : "st(1)");
+  return r;
+}
+/* Constants (the irrational ones round per FCW.RC). */
+static inline long double uc2_fpu_fldpi(void) {
+  long double r;
+  __asm__ volatile("fldpi" : "=t"(r));
+  return r;
+}
+static inline long double uc2_fpu_fldl2e(void) {
+  long double r;
+  __asm__ volatile("fldl2e" : "=t"(r));
+  return r;
+}
+static inline long double uc2_fpu_fldl2t(void) {
+  long double r;
+  __asm__ volatile("fldl2t" : "=t"(r));
+  return r;
+}
+static inline long double uc2_fpu_fldlg2(void) {
+  long double r;
+  __asm__ volatile("fldlg2" : "=t"(r));
+  return r;
+}
+static inline long double uc2_fpu_fldln2(void) {
+  long double r;
+  __asm__ volatile("fldln2" : "=t"(r));
+  return r;
+}
+/* fistp in the current rounding mode: out of range or NaN stores the
+ * integer indefinite (0x8000...) and raises IE, as on the guest. */
+static inline int16_t uc2_fpu_fist16(long double x) {
+  int16_t r;
+  __asm__ volatile("fistps %0" : "=m"(r) : "t"(x) : "st");
+  return r;
+}
+static inline int32_t uc2_fpu_fist32(long double x) {
+  int32_t r;
+  __asm__ volatile("fistpl %0" : "=m"(r) : "t"(x) : "st");
+  return r;
+}
+static inline int64_t uc2_fpu_fist64(long double x) {
+  int64_t r;
+  __asm__ volatile("fistpll %0" : "=m"(r) : "t"(x) : "st");
+  return r;
+}
+/* Compares: C0 C2 C3 (C1 clear). fcom raises IE on any NaN, fucom only on
+ * an SNaN. */
+static inline uint16_t uc2_fpu_fcom(long double x, long double y) {
+  uint16_t w;
+  __asm__ volatile("fcom %%st(1)\n\tfnstsw %0" : "=a"(w) : "t"(x), "u"(y));
+  return (uint16_t)(w & (UC2_FSW_C0 | UC2_FSW_C2 | UC2_FSW_C3));
+}
+static inline uint16_t uc2_fpu_fucom(long double x, long double y) {
+  uint16_t w;
+  __asm__ volatile("fucom %%st(1)\n\tfnstsw %0" : "=a"(w) : "t"(x), "u"(y));
+  return (uint16_t)(w & (UC2_FSW_C0 | UC2_FSW_C2 | UC2_FSW_C3));
+}
+static inline uint16_t uc2_fpu_ftst(long double x) {
+  uint16_t w;
+  __asm__ volatile("ftst\n\tfnstsw %0" : "=a"(w) : "t"(x));
+  return (uint16_t)(w & (UC2_FSW_C0 | UC2_FSW_C2 | UC2_FSW_C3));
+}
+
+/* Arithmetic and compares with an m32/m64 operand run the host instruction
+ * on the guest memory operand: converting it first (flds + faddp) differs
+ * when ST(0) is a NaN (no DE for a denormal operand; a QNaN ST(0) wins over
+ * an SNaN operand). Integer operands convert exactly, so fiadd & co. are C.
+ * uc2_fpu_<op>_m32/_m64(x, a): x <op> the operand at guest address a. */
+#define UC2_FPU_MEM_OP(name, insn, type)                                         \
+  static inline long double name(long double x, uint32_t a) {                     \
+    long double r;                                                               \
+    __asm__ volatile(insn " %2" : "=t"(r) : "0"(x), "m"(*(const type *)(uc2_mem + a))); \
+    return r;                                                                    \
+  }
+UC2_FPU_MEM_OP(uc2_fpu_fadd_m32, "fadds", uc2_f32u)
+UC2_FPU_MEM_OP(uc2_fpu_fadd_m64, "faddl", uc2_f64u)
+UC2_FPU_MEM_OP(uc2_fpu_fsub_m32, "fsubs", uc2_f32u)
+UC2_FPU_MEM_OP(uc2_fpu_fsub_m64, "fsubl", uc2_f64u)
+UC2_FPU_MEM_OP(uc2_fpu_fsubr_m32, "fsubrs", uc2_f32u)
+UC2_FPU_MEM_OP(uc2_fpu_fsubr_m64, "fsubrl", uc2_f64u)
+UC2_FPU_MEM_OP(uc2_fpu_fmul_m32, "fmuls", uc2_f32u)
+UC2_FPU_MEM_OP(uc2_fpu_fmul_m64, "fmull", uc2_f64u)
+UC2_FPU_MEM_OP(uc2_fpu_fdiv_m32, "fdivs", uc2_f32u)
+UC2_FPU_MEM_OP(uc2_fpu_fdiv_m64, "fdivl", uc2_f64u)
+UC2_FPU_MEM_OP(uc2_fpu_fdivr_m32, "fdivrs", uc2_f32u)
+UC2_FPU_MEM_OP(uc2_fpu_fdivr_m64, "fdivrl", uc2_f64u)
+#undef UC2_FPU_MEM_OP
+static inline uint16_t uc2_fpu_fcom_m32(long double x, uint32_t a) {
+  uint16_t w;
+  __asm__ volatile("fcoms %1\n\tfnstsw %0" : "=a"(w) : "m"(*(const uc2_f32u *)(uc2_mem + a)), "t"(x));
+  return (uint16_t)(w & (UC2_FSW_C0 | UC2_FSW_C2 | UC2_FSW_C3));
+}
+static inline uint16_t uc2_fpu_fcom_m64(long double x, uint32_t a) {
+  uint16_t w;
+  __asm__ volatile("fcoml %1\n\tfnstsw %0" : "=a"(w) : "m"(*(const uc2_f64u *)(uc2_mem + a)), "t"(x));
+  return (uint16_t)(w & (UC2_FSW_C0 | UC2_FSW_C2 | UC2_FSW_C3));
+}
+
+/* Unordered compare result after a stack underflow. */
+#define UC2_X87_UNORDERED (UC2_FSW_C0 | UC2_FSW_C2 | UC2_FSW_C3)
+
+/* Instructions with status results or extra pushes, on ctx. */
+static inline void uc2_x87_fxam(GuestContext *c) {
+  uint16_t w;
+  if (uc2_x87_full(c, 0)) {
+    __asm__ volatile("fxam\n\tfnstsw %0" : "=a"(w) : "t"(UC2_ST(c, 0)));
+  } else {
+    uint8_t hi;
+    memcpy(&hi, (const uint8_t *)&UC2_ST(c, 0) + 9, 1);
+    w = (uint16_t)(UC2_FSW_C3 | UC2_FSW_C0 | ((hi & 0x80u) ? UC2_FSW_C1 : 0u));
+  }
+  uc2_x87_set_cc(c, w);
+}
+/* fsin/fcos: when the operand is out of range (C2 = 1) ST(0) is unchanged. */
+static inline void uc2_x87_fsin(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  long double r;
+  uint16_t w;
+  __asm__ volatile("fsin\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)));
+  UC2_ST(c, 0) = r;
+  uc2_x87_set_cc_bits(c, w, UC2_FSW_C1 | UC2_FSW_C2);
+}
+static inline void uc2_x87_fcos(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  long double r;
+  uint16_t w;
+  __asm__ volatile("fcos\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)));
+  UC2_ST(c, 0) = r;
+  uc2_x87_set_cc_bits(c, w, UC2_FSW_C1 | UC2_FSW_C2);
+}
+/* fsincos/fptan push only when the operand is in range; when it is not the
+ * asm duplicates ST(0) so it always leaves two values. */
+static inline void uc2_x87_fsincos(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  long double cs, sn;
+  uint16_t w;
+  __asm__ volatile("fsincos\n\tfnstsw %%ax\n\ttestb $4, %%ah\n\tjz 1f\n\tfld %%st(0)\n1:"
+                   : "=t"(cs), "=u"(sn), "=&a"(w) : "0"(UC2_ST(c, 0)));
+  if (!(w & UC2_FSW_C2)) {
+    UC2_ST(c, 0) = sn;
+    if (uc2_x87_push(c)) UC2_ST(c, 0) = cs;
+  }
+  uc2_x87_set_cc_bits(c, w, UC2_FSW_C1 | UC2_FSW_C2);
+}
+static inline void uc2_x87_fptan(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  long double one, t;
+  uint16_t w;
+  __asm__ volatile("fptan\n\tfnstsw %%ax\n\ttestb $4, %%ah\n\tjz 1f\n\tfld %%st(0)\n1:"
+                   : "=t"(one), "=u"(t), "=&a"(w) : "0"(UC2_ST(c, 0)));
+  if (!(w & UC2_FSW_C2)) {
+    UC2_ST(c, 0) = t;
+    if (uc2_x87_push(c)) UC2_ST(c, 0) = one;
+  }
+  uc2_x87_set_cc_bits(c, w, UC2_FSW_C1 | UC2_FSW_C2);
+}
+/* 1 if v is a NaN (exponent all ones, fraction non-zero), from its bytes. */
+static inline uint32_t uc2_x87_is_nan(const long double *v) {
+  uint64_t mant;
+  uint16_t se;
+  memcpy(&mant, v, 8);
+  memcpy(&se, (const uint8_t *)v + 8, 2);
+  return (se & 0x7FFFu) == 0x7FFFu && (mant << 1) != 0;
+}
+/* fprem/fprem1: ST(0) := partial remainder of ST(0) / ST(1); C0 C1 C3 are
+ * quotient bits 2 0 1, C2 = incomplete. Without a quotient (a NaN result:
+ * NaN operand or invalid operation) C0 and C3 are left unchanged. */
+static inline void uc2_x87_fprem_cc(GuestContext *c, long double r, uint16_t w) {
+  UC2_ST(c, 0) = r;
+  uint32_t mask = uc2_x87_is_nan(&r) ? (UC2_FSW_C1 | UC2_FSW_C2) : UC2_FSW_CC;
+  uc2_x87_set_cc_bits(c, w, mask);
+}
+static inline void uc2_x87_fprem(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 1)) return;
+  long double r;
+  uint16_t w;
+  __asm__ volatile("fprem\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)), "u"(UC2_ST(c, 1)));
+  uc2_x87_fprem_cc(c, r, w);
+}
+static inline void uc2_x87_fprem1(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 1)) return;
+  long double r;
+  uint16_t w;
+  __asm__ volatile("fprem1\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)), "u"(UC2_ST(c, 1)));
+  uc2_x87_fprem_cc(c, r, w);
+}
+/* fxtract: ST(0) := exponent, then push the significand. */
+static inline void uc2_x87_fxtract(GuestContext *c) {
+  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  long double sig, ex;
+  __asm__ volatile("fxtract" : "=t"(sig), "=u"(ex) : "0"(UC2_ST(c, 0)));
+  UC2_ST(c, 0) = ex;
+  if (uc2_x87_push(c)) UC2_ST(c, 0) = sig;
+}
+
+/* Environment (32-bit protected-mode layouts: fnstenv/fldenv 28 bytes,
+ * fnsave/frstor 108 = environment + ST(0)..ST(7), 10 bytes each). The
+ * instruction and operand pointers and the opcode are stored as 0; the
+ * reserved upper halves of the 16-bit fields as 0xFFFF. */
+
+/* The full tag word: per physical register 00 valid, 01 zero, 10 special
+ * (NaN, infinity, denormal, unsupported), 11 empty. */
+static inline uint16_t uc2_x87_tag_word(const GuestContext *c) {
+  uint32_t t = 0;
+  for (uint32_t p = 0; p < 8; p++) {
+    uint32_t tag;
+    if (!((c->ftw >> p) & 1u)) {
+      tag = 3;
+    } else {
+      uint64_t mant;
+      uint16_t se;
+      memcpy(&mant, &c->st[p], 8);
+      memcpy(&se, (const uint8_t *)&c->st[p] + 8, 2);
+      uint32_t e = se & 0x7FFFu;
+      if (e == 0x7FFF) tag = 2;
+      else if (e == 0) tag = mant ? 2 : 1;
+      else tag = (mant >> 63) ? 0 : 2;
+    }
+    t |= tag << (2 * p);
+  }
+  return (uint16_t)t;
+}
+static inline void uc2_x87_store_env(GuestContext *c, uint32_t a) {
+  M32(a + 0) = 0xFFFF0000u | c->fcw;
+  M32(a + 4) = 0xFFFF0000u | uc2_x87_fsw(c);
+  M32(a + 8) = 0xFFFF0000u | uc2_x87_tag_word(c);
+  M32(a + 12) = 0;               /* FIP */
+  M32(a + 16) = 0;               /* FCS, opcode */
+  M32(a + 20) = 0;               /* FDP */
+  M32(a + 24) = 0xFFFF0000u;     /* FDS */
+}
+static inline void uc2_x87_load_env(GuestContext *c, uint32_t a) {
+  uc2_x87_fldcw(c, M16(a + 0));
+  uc2_fpu_fnclex();
+  c->fsw = M16(a + 4);
+  c->ftop = (c->fsw >> 11) & 7u;
+  uint32_t t = M16(a + 8), ftw = 0;
+  for (uint32_t p = 0; p < 8; p++)
+    if (((t >> (2 * p)) & 3u) != 3u) ftw |= 1u << p;
+  c->ftw = (uint16_t)ftw;
+}
+/* fnstenv also masks all exceptions. */
+static inline void uc2_x87_fnstenv(GuestContext *c, uint32_t a) {
+  uc2_x87_store_env(c, a);
+  uc2_x87_fldcw(c, (uint16_t)(c->fcw | 0x3Fu));
+}
+static inline void uc2_x87_fldenv(GuestContext *c, uint32_t a) {
+  uc2_x87_load_env(c, a);
+}
+/* fnsave then initializes the FPU (fninit). */
+static inline void uc2_x87_fnsave(GuestContext *c, uint32_t a) {
+  uc2_x87_store_env(c, a);
+  for (uint32_t i = 0; i < 8; i++) memcpy(uc2_mem + a + 28 + 10 * i, &UC2_ST(c, i), 10);
+  uc2_x87_fninit(c);
+}
+static inline void uc2_x87_frstor(GuestContext *c, uint32_t a) {
+  uc2_x87_load_env(c, a);
+  for (uint32_t i = 0; i < 8; i++) {
+    long double *r = &UC2_ST(c, i);
+    memset(r, 0, sizeof *r);
+    memcpy(r, uc2_mem + a + 28 + 10 * i, 10);
+  }
 }
 
 /* ---- Runtime-provided (stubbed in M1) ----------------------------------- */
