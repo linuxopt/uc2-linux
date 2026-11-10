@@ -172,14 +172,16 @@ impl Xbe {
             sections.push(s);
         }
 
-        // Sections must not overlap (empty ones occupy nothing).
-        for (j, b) in sections.iter().enumerate() {
-            let b_end = b.va as u64 + b.vsize as u64;
-            for a in &sections[..j] {
-                let a_end = a.va as u64 + a.vsize as u64;
-                if a.vsize != 0 && b.vsize != 0 && (a.va as u64) < b_end && (b.va as u64) < a_end {
-                    return Err(XbeError::BadAddress(b.va));
-                }
+        // Sections must not overlap (empty ones occupy nothing). Sorted by
+        // address, any overlap shows up between neighbours: O(n log n).
+        let mut order: Vec<usize> = (0..sections.len())
+            .filter(|&i| sections[i].vsize != 0)
+            .collect();
+        order.sort_by_key(|&i| (sections[i].va, i));
+        for w in order.windows(2) {
+            let (a, b) = (&sections[w[0]], &sections[w[1]]);
+            if (b.va as u64) < a.va as u64 + a.vsize as u64 {
+                return Err(XbeError::BadAddress(sections[w[0].max(w[1])].va));
             }
         }
 

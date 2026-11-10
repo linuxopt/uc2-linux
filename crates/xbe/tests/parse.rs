@@ -114,8 +114,7 @@ fn debug_keyed_xbe() {
     let x = Xbe::parse(b).unwrap();
     assert!(matches!(x.kind, XbeKind::Debug));
     assert_eq!(x.entry, 0x11000);
-    assert!(x.section_at(x.kernel_thunk).is_none()); // thunk lives in the header region
-    assert!(x.kernel_thunk >= x.base);
+    assert_eq!(x.kernel_thunk, 0x10440); // header region, 4-aligned after the section name
     assert_eq!(x.kernel_imports, vec![7, 99]);
 }
 
@@ -143,4 +142,34 @@ fn adjacent_sections_accepted() {
     let x = Xbe::parse(b).unwrap();
     assert_eq!(x.read_u32(0x11FFC), Some(0x01010101));
     assert_eq!(x.read_u32(0x12000), Some(0x02020202));
+}
+
+#[test]
+fn many_sections_parse_quickly() {
+    const N: usize = 100_000;
+    let base = build_xbe(&[(".text", 0x11000, &[0xC3][..], 6)], 0x11000);
+    let name_off = 0x400 + N * 56;
+    let thunk_off = name_off + 8;
+    let headers = (thunk_off + 4).div_ceil(0x1000) * 0x1000;
+    let mut b = base[..0x400].to_vec();
+    for i in 0..N {
+        let mut h = [0u8; 56];
+        h[4..8].copy_from_slice(&(0x11000 + 4 * i as u32).to_le_bytes()); // va
+        h[8..12].copy_from_slice(&4u32.to_le_bytes()); // vsize
+        h[20..24].copy_from_slice(&(0x10000 + name_off as u32).to_le_bytes());
+        b.extend_from_slice(&h);
+    }
+    b.extend_from_slice(b"s\0\0\0\0\0\0\0\0\0\0\0");
+    b.resize(headers, 0);
+    b[0x11C..0x120].copy_from_slice(&(N as u32).to_le_bytes());
+    b[0x108..0x10C].copy_from_slice(&(headers as u32).to_le_bytes());
+    b[0x158..0x15C].copy_from_slice(&((0x10000 + thunk_off as u32) ^ 0x5B6D_40B6).to_le_bytes());
+    let t = std::time::Instant::now();
+    let x = Xbe::parse(b).unwrap();
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        t.elapsed()
+    );
+    assert_eq!(x.sections.len(), N);
 }
