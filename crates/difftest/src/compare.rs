@@ -231,6 +231,7 @@ mod tests {
                 regs: [0; 8],
                 eflags: 0,
                 fx: [0; 512],
+                fs_base: 0,
             },
             mem: mem
                 .iter()

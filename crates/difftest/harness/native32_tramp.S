@@ -3,11 +3,12 @@
  *
  * uc2dt_enter: saves host callee-saved registers, ESP and the host FPU/SSE
  * state; fxrstor the case's image; popfd the case's EFLAGS (already
- * sanitized by the caller); loads the 8 GPRs, ESP last; jumps to the code.
+ * sanitized by the caller); loads FS with uc2dt_in_fs if it is non-zero;
+ * loads the 8 GPRs, ESP last; jumps to the code.
  * The code ends with a jmp rel32 to uc2dt_exit, which stores the GPRs,
  * switches back to the host stack (so pushfd does not touch guest memory),
- * stores EFLAGS and the FXSAVE image, restores host state and returns from
- * uc2dt_enter. */
+ * stores EFLAGS and the FXSAVE image, restores host state (FS included) and
+ * returns from uc2dt_enter. */
         .text
         .globl  uc2dt_enter
         .type   uc2dt_enter, @function
@@ -19,6 +20,11 @@ uc2dt_enter:
         movl    %esp, host_esp
         fxsave  host_fx
         fxrstor uc2dt_in_fx
+        movw    %fs, host_fs
+        cmpw    $0, uc2dt_in_fs
+        je      1f
+        movw    uc2dt_in_fs, %fs
+1:
         pushl   uc2dt_in_eflags
         popfl
         movl    uc2dt_in_regs+0, %eax
@@ -44,6 +50,7 @@ uc2dt_exit:
         movl    %esi, uc2dt_out_regs+24
         movl    %edi, uc2dt_out_regs+28
         movl    host_esp, %esp
+        movw    host_fs, %fs
         pushfl
         popl    uc2dt_out_eflags
         fxsave  uc2dt_out_fx
@@ -64,5 +71,6 @@ host_esi:       .skip 4
 host_edi:       .skip 4
 host_ebp:       .skip 4
 host_esp:       .skip 4
+host_fs:        .skip 2
 
         .section .note.GNU-stack,"",@progbits

@@ -3,10 +3,11 @@
  * pattern, and a driver that runs each case in a forked child.
  *
  * Case file (little-endian):
- *   "UC2DTC01", u32 ncases, then per case:
+ *   "UC2DTC02", u32 ncases, then per case:
  *   u32 regs[8] (EAX ECX EDX EBX ESP EBP ESI EDI), u32 eflags, u8 fx[512]
- *   (FXSAVE image), u32 code_len, u8 code[code_len], u32 nmem, then nmem x
- *   (u32 addr, u32 len, u8 bytes[len]) written over the data/stack pattern.
+ *   (FXSAVE image), u32 fs_base (0: FS untouched), u32 code_len,
+ *   u8 code[code_len], u32 nmem, then nmem x (u32 addr, u32 len,
+ *   u8 bytes[len]) written over the data/stack pattern.
  * Result file:
  *   "UC2DTR01", u32 ncases, then per case:
  *   u32 status (DT_OK, DT_SIGNAL+signo, DT_EXIT+code), u32 regs[8],
@@ -52,6 +53,7 @@ typedef struct {
 
 typedef struct {
   dt_cpu cpu;
+  uint32_t fs_base;
   uint32_t code_len;
   uint8_t *code;
   uint32_t nmem;
@@ -122,7 +124,7 @@ static inline dt_case *dt_read_cases(const char *path, uint32_t *n) {
   if (!f) dt_die(path);
   char magic[8];
   dt_read(f, magic, 8);
-  if (memcmp(magic, "UC2DTC01", 8) != 0) {
+  if (memcmp(magic, "UC2DTC02", 8) != 0) {
     fprintf(stderr, "difftest: bad case file magic\n");
     exit(2);
   }
@@ -131,6 +133,7 @@ static inline dt_case *dt_read_cases(const char *path, uint32_t *n) {
   for (uint32_t k = 0; k < *n; k++) {
     dt_case *c = &cs[k];
     dt_read_cpu(f, &c->cpu);
+    c->fs_base = dt_read32(f);
     c->code_len = dt_read32(f);
     c->code = dt_alloc(c->code_len);
     dt_read(f, c->code, c->code_len);

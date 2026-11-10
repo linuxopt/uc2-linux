@@ -11,8 +11,10 @@
 //! the same way.
 //!
 //! Layout: data page [`DATA`], stack page [`STACK`] (64 KiB each, patterned),
-//! code at [`CODE`]. All cases share the code address; each distinct code
-//! is lifted once into a C function `dt_fn_<n>` via
+//! code at [`CODE`]; a case's [`CpuState::fs_base`] gives `fs:` its base
+//! (natively an LDT segment, see [`fs_segment_available`]). All cases
+//! share the code address; each distinct code is lifted once into a C
+//! function `dt_fn_<n>` via
 //! [`xrecomp::lift::lift_snippet_named`] (cases differing only in their
 //! initial state share it), and one runner binary per call dispatches by
 //! case index. Each case runs in a forked child, so a crash or
@@ -30,7 +32,7 @@ pub use case::{
     default_flags_mask,
 };
 pub use compare::Mismatch;
-pub use compile::native_available;
+pub use compile::{fs_segment_available, native_available};
 
 use std::collections::HashMap;
 use std::path::Path;

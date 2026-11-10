@@ -75,6 +75,7 @@ static void run(const dt_case *c, uint32_t index, dt_result *r) {
   dt_setup_memory(data, stack, code, c, &snap);
   static GuestContext ctx;
   load_ctx(&ctx, &c->cpu);
+  ctx.fs_base = c->fs_base;
   uc2_set_host_fcw(ctx.fcw);
   uc2_set_host_mxcsr(ctx.mxcsr);
   uc2dt_case_fns[index](&ctx);

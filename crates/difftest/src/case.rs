@@ -17,12 +17,17 @@ pub const STATUS_FLAGS: u32 = 0xCD5;
 
 /// Guest CPU state: GPRs in `EAX ECX EDX EBX ESP EBP ESI EDI` order, EFLAGS,
 /// and an FXSAVE image (FCW @0, FSW @2, abridged FTW @4, MXCSR @24, ST(i)
-/// in logical order @32+16i, XMMi @160+16i).
+/// in logical order @32+16i, XMMi @160+16i), and the `fs:` segment base.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CpuState {
     pub regs: [u32; 8],
     pub eflags: u32,
     pub fx: [u8; 512],
+    /// Base of the `fs:` segment (`ctx->fs_base`). Input only: 0 leaves the
+    /// native runner's FS as it is (unusable); otherwise the native runner
+    /// loads FS with an LDT data segment of this base (see
+    /// [`crate::fs_segment_available`]). Results report 0.
+    pub fs_base: u32,
 }
 
 impl CpuState {
@@ -154,6 +159,7 @@ pub fn case_from_bytes(name: &str, code: Vec<u8>) -> Case {
         regs,
         eflags: 0x2 | (rng.next32() & STATUS_FLAGS & !0x400),
         fx: [0; 512],
+        fs_base: 0,
     };
     init.set_fcw(0x027F);
     init.set_mxcsr(0x1F80);
@@ -202,7 +208,7 @@ pub(crate) fn normalize_fcw(fcw: u16) -> u16 {
 /// and DF, plus bit 1; FCW is normalized ([`normalize_fcw`]), so both
 /// runners start from the value the hardware would hold.
 pub(crate) fn encode_cases(cases: &[Case]) -> Vec<u8> {
-    let mut out = b"UC2DTC01".to_vec();
+    let mut out = b"UC2DTC02".to_vec();
     put32(&mut out, cases.len() as u32);
     for c in cases {
         assert!(
@@ -217,6 +223,7 @@ pub(crate) fn encode_cases(cases: &[Case]) -> Vec<u8> {
         let mut init = c.init.clone();
         init.set_fcw(normalize_fcw(init.fcw()));
         out.extend_from_slice(&init.fx);
+        put32(&mut out, c.init.fs_base);
         put32(&mut out, c.code.len() as u32);
         out.extend_from_slice(&c.code);
         put32(&mut out, c.mem.len() as u32);
@@ -282,7 +289,12 @@ pub(crate) fn decode_results(bytes: &[u8], n: usize) -> Option<Vec<Outcome>> {
         }
         out.push(Outcome {
             status,
-            cpu: CpuState { regs, eflags, fx },
+            cpu: CpuState {
+                regs,
+                eflags,
+                fx,
+                fs_base: 0,
+            },
             mem,
         });
     }

@@ -139,6 +139,30 @@ pub fn native_available() -> Result<(), String> {
     .clone()
 }
 
+/// `Ok` if the native runner can give a case its own `fs:` base
+/// ([`crate::CpuState::fs_base`]): `modify_ldt` works here (checked once).
+pub fn fs_segment_available() -> Result<(), String> {
+    static R: OnceLock<Result<(), String>> = OnceLock::new();
+    R.get_or_init(|| {
+        native_available()?;
+        let bin = native_runner()?;
+        let out = Command::new(&bin)
+            .arg("--probe-ldt")
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the native runner cannot install an LDT segment for fs: ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    })
+    .clone()
+}
+
 /// The native runner binary (built once per harness version).
 pub(crate) fn native_runner() -> Result<PathBuf, String> {
     let (h, c, s) = (
