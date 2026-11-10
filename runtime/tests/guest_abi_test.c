@@ -57,6 +57,14 @@ int main(void) {
     CHECK(MF32(0x100300) == 1.5f && MF64(0x100308) == -2.25);
     uc2_st80(0x100310, 3.5L);
     CHECK(uc2_ld80(0x100310) == 3.5L);
+    /* Atomic pointers, aligned and not (x86 lock ops accept both). */
+    CHECK(__atomic_fetch_add(MA32(0x100000), 1u, __ATOMIC_SEQ_CST) == 0x11223344u);
+    CHECK(M32(0x100000) == 0x11223345u);
+    CHECK(__atomic_exchange_n(MA16(0x100103), (uint16_t)0x1234, __ATOMIC_SEQ_CST) == 0xAABB);
+    CHECK(M32(0x100101) == 0x1234CCDDu);
+    uint64_t want = 0x0102030405060708ull;
+    CHECK(__atomic_compare_exchange_n(MA64(0x100200), &want, 7ull, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+    CHECK(M64(0x100200) == 7ull && __atomic_fetch_or(MA8(0x100200), (uint8_t)0x80, __ATOMIC_SEQ_CST) == 7);
     munmap(m, sz);
   }
 
@@ -84,6 +92,13 @@ int main(void) {
 
   uint64_t t0 = uc2_rdtsc(c), t1 = uc2_rdtsc(c);
   CHECK(t1 >= t0);
+
+  /* Privileged-instruction entry points link (the stubs abort if called). */
+  void (*volatile port_in)(GuestContext *, uint32_t, uint16_t, int) = uc2_port_in;
+  void (*volatile port_out)(GuestContext *, uint32_t, uint16_t, int) = uc2_port_out;
+  void (*volatile store_table)(GuestContext *, uint32_t, uint32_t, int) = uc2_store_table;
+  void (*volatile interrupt)(GuestContext *, uint32_t, uint8_t) = uc2_interrupt;
+  CHECK(port_in && port_out && store_table && interrupt);
 
   return fails ? 1 : 0;
 }

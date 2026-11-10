@@ -53,6 +53,17 @@ typedef double   uc2_f64u __attribute__((aligned(1), may_alias));
 #define MF32(a) (*(uc2_f32u *)(uc2_mem + (uint32_t)(a)))
 #define MF64(a) (*(uc2_f64u *)(uc2_mem + (uint32_t)(a)))
 
+/* Host pointers for the __atomic_* builtins (lock-prefixed instructions,
+ * xchg with memory). Naturally aligned types on purpose: clang lowers atomics
+ * on the aligned(1) types above to libatomic calls (and warns), while x86
+ * lock-prefixed instructions accept any alignment. A guest atomic that
+ * crosses a cache line is a split lock: slow, and SIGBUS under the kernel's
+ * split_lock_detect=fatal. */
+#define MA8(a)  ((uint8_t  *)(uc2_mem + (uint32_t)(a)))
+#define MA16(a) ((uint16_t *)(uc2_mem + (uint32_t)(a)))
+#define MA32(a) ((uint32_t *)(uc2_mem + (uint32_t)(a)))
+#define MA64(a) ((uint64_t *)(uc2_mem + (uint32_t)(a)))
+
 /* MF80: 10-byte x87 extended values cannot be an lvalue macro (host long double
  * is 16 bytes). Use these helpers: they copy exactly 10 bytes at guest address a. */
 static inline long double uc2_ld80(uint32_t a) {
@@ -100,6 +111,16 @@ void uc2_jump_indirect(GuestContext *c, uint32_t target);   /* tail position */
 void uc2_kernel_call(GuestContext *c, uint32_t ordinal);
 void uc2_unimpl(GuestContext *c, uint32_t addr, const char *what);
 void uc2_privileged(GuestContext *c, uint32_t addr, const char *what);
+/* in/out at guest addr (ctx->eip = addr too): size 1, 2 or 4 bytes; the
+ * value is AL/AX/EAX (port_in writes it, port_out reads it). */
+void uc2_port_in(GuestContext *c, uint32_t addr, uint16_t port, int size);
+void uc2_port_out(GuestContext *c, uint32_t addr, uint16_t port, int size);
+/* sgdt (which = 0) / sidt (which = 1): store the 6-byte table register at
+ * guest address ea. */
+void uc2_store_table(GuestContext *c, uint32_t addr, uint32_t ea, int which);
+/* int imm8 (int 2Dh is the XAPI debug-service trap); execution continues
+ * after the instruction when it returns. */
+void uc2_interrupt(GuestContext *c, uint32_t addr, uint8_t vector);
 void uc2_cpuid(GuestContext *c);
 uint64_t uc2_rdtsc(GuestContext *c);
 void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got);

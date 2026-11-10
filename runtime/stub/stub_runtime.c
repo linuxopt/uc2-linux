@@ -24,6 +24,18 @@ void uc2_unimpl(GuestContext *c, uint32_t addr, const char *what) {
 void uc2_privileged(GuestContext *c, uint32_t addr, const char *what) {
   (void)c; fprintf(stderr, "uc2_privileged(addr=0x%08x, what=%s)\n", addr, what); die(__func__);
 }
+void uc2_port_in(GuestContext *c, uint32_t addr, uint16_t port, int size) {
+  (void)c; fprintf(stderr, "uc2_port_in(addr=0x%08x, port=0x%04x, size=%d)\n", addr, port, size); die(__func__);
+}
+void uc2_port_out(GuestContext *c, uint32_t addr, uint16_t port, int size) {
+  (void)c; fprintf(stderr, "uc2_port_out(addr=0x%08x, port=0x%04x, size=%d)\n", addr, port, size); die(__func__);
+}
+void uc2_store_table(GuestContext *c, uint32_t addr, uint32_t ea, int which) {
+  (void)c; fprintf(stderr, "uc2_store_table(addr=0x%08x, ea=0x%08x, which=%d)\n", addr, ea, which); die(__func__);
+}
+void uc2_interrupt(GuestContext *c, uint32_t addr, uint8_t vector) {
+  (void)c; fprintf(stderr, "uc2_interrupt(addr=0x%08x, vector=0x%02x)\n", addr, vector); die(__func__);
+}
 void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got) {
   (void)c; fprintf(stderr, "uc2_ret_mismatch(expected=0x%08x, got=0x%08x)\n", expected, got); die(__func__);
 }
