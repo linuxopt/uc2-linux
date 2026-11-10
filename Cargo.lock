@@ -233,6 +233,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xbe"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "xbe",
+ "xdvdfs",
+]
+
+[[package]]
 name = "xdvdfs"
 version = "0.1.0"
 dependencies = [

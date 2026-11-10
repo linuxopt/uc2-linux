@@ -1,0 +1,23 @@
+use std::path::Path;
+use xbe::{Xbe, XbeKind};
+
+#[test]
+fn real_xbe() {
+    let Ok(iso) = std::env::var("UC2_ISO") else {
+        eprintln!("UC2_ISO not set; skipping real xbe test");
+        return;
+    };
+    let fs = xdvdfs::open(Path::new(&iso)).unwrap();
+    let x = Xbe::parse(fs.read("default.xbe").unwrap()).unwrap();
+    assert_eq!((x.base, x.entry, x.kernel_thunk, x.tls), (0x10000, 0x26867f, 0x39d460, 0x39dd24));
+    assert!(matches!(x.kind, XbeKind::Retail));
+    assert_eq!(x.sections.len(), 18);
+    assert_eq!(x.section(".text").map(|s| (s.va, s.vsize, s.raw_off)), Some((0x11000, 0x2b422c, 0x1000)));
+    assert_eq!(x.section(".rdata").map(|s| (s.va, s.raw_off)), Some((0x39d460, 0x38f000)));
+    assert_eq!((x.cert.title_id, x.cert.title_name.as_str(), x.cert.region), (0x4D570021, "Unreal Championship 2", 7));
+    assert_eq!(x.libraries.len(), 13);
+    assert!(x.libraries.iter().all(|l| l.build == 5849));
+    assert_eq!(x.kernel_imports.len(), 156);
+    assert_eq!(*x.kernel_imports.iter().max().unwrap(), 360);
+    assert_eq!(x.title_image().map(|b| b.len()), Some(0x2800));
+}

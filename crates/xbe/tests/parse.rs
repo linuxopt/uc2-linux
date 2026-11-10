@@ -1,0 +1,99 @@
+use xbe::testxbe::{build_xbe, build_xbe_with_imports};
+use xbe::{Xbe, XbeError, XbeKind};
+
+fn sample() -> Vec<u8> {
+    build_xbe(
+        &[
+            (".text", 0x11000, &[0x90, 0x91, 0x92, 0x93][..], 0x6),
+            (".data", 0x20000, &[1, 2, 3, 4, 5, 6, 7, 8][..], 0x3),
+            ("$$XTIMAGE", 0x30000, &[9u8; 16][..], 0x0),
+        ],
+        0x11000,
+    )
+}
+
+#[test]
+fn round_trips_sections_and_entry() {
+    let x = Xbe::parse(sample()).unwrap();
+    assert_eq!(x.base, 0x10000);
+    assert_eq!(x.entry, 0x11000);
+    assert!(matches!(x.kind, XbeKind::Retail));
+    assert_eq!(x.sections.len(), 3);
+    let t = x.section(".text").unwrap();
+    assert_eq!((t.va, t.raw_size, t.flags), (0x11000, 4, 0x6));
+    assert!(x.section("nope").is_none());
+    assert_eq!(x.section_at(0x20003).unwrap().name, ".data");
+    assert!(x.section_at(0x1f000).is_none());
+    assert_eq!(x.read_va(0x20000, 8), Some(&[1, 2, 3, 4, 5, 6, 7, 8][..]));
+    assert_eq!(x.read_u32(0x20000), Some(0x04030201));
+    assert_eq!(x.title_image(), Some(&[9u8; 16][..]));
+    assert_eq!(x.cert.title_name, "Test Title");
+    assert_eq!(x.cert.title_id, 0x4D570021);
+    assert!(x.kernel_imports.is_empty());
+}
+
+#[test]
+fn read_va_zero_fills_past_raw_data() {
+    let x = Xbe::parse(sample()).unwrap();
+    let t = x.section(".text").unwrap();
+    assert!(t.vsize > t.raw_size);
+    assert_eq!(x.read_va(0x11002, 4), Some(&[0x92, 0x93, 0, 0][..]));
+    assert_eq!(x.read_va(0xFFFF_FFF0, 0x20), None);
+    assert_eq!(x.read_va(u32::MAX, 2), None);
+}
+
+#[test]
+fn kernel_imports_in_thunk_order() {
+    let b = build_xbe_with_imports(&[(".text", 0x11000, &[0xC3][..], 6)], 0x11000, &[40, 360, 1]);
+    let x = Xbe::parse(b).unwrap();
+    assert_eq!(x.kernel_imports, vec![40, 360, 1]);
+}
+
+#[test]
+fn bad_magic() {
+    assert!(matches!(Xbe::parse(vec![0; 100]), Err(XbeError::BadMagic)));
+    assert!(matches!(Xbe::parse(vec![]), Err(XbeError::BadMagic)));
+}
+
+#[test]
+fn truncated_file_is_an_error() {
+    let b = sample();
+    for n in [4usize, 0x100, 0x178, 0x300, 0x500, b.len() - 0x1000] {
+        let r = Xbe::parse(b[..n].to_vec());
+        assert!(r.is_err(), "len {n} parsed");
+    }
+}
+
+#[test]
+fn section_table_past_eof() {
+    let mut b = sample();
+    b[0x120..0x124].copy_from_slice(&0x7000_0000u32.to_le_bytes());
+    assert!(matches!(Xbe::parse(b.clone()), Err(XbeError::Truncated)));
+    b[0x120..0x124].copy_from_slice(&0x10u32.to_le_bytes()); // below base
+    assert!(matches!(Xbe::parse(b), Err(XbeError::BadAddress(0x10))));
+}
+
+#[test]
+fn huge_section_count_does_not_panic() {
+    let mut b = sample();
+    b[0x11C..0x120].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Xbe::parse(b).is_err());
+}
+
+#[test]
+fn entry_outside_any_section() {
+    let b = build_xbe(&[(".text", 0x11000, &[0xC3][..], 6)], 0x500000);
+    assert!(matches!(Xbe::parse(b), Err(XbeError::BadAddress(_))));
+}
+
+#[test]
+fn fuzz_single_byte_corruption_never_panics() {
+    let b = sample();
+    for i in 0..b.len().min(0x600) {
+        for v in [0x00u8, 0xFF, 0x80] {
+            let mut c = b.clone();
+            c[i] = v;
+            let _ = Xbe::parse(c);
+        }
+    }
+}
