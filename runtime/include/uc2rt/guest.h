@@ -604,7 +604,13 @@ void uc2_port_out(GuestContext *c, uint32_t addr, uint16_t port, int size);
  * guest address ea. */
 void uc2_store_table(GuestContext *c, uint32_t addr, uint32_t ea, int which);
 /* int imm8 (int 2Dh is the XAPI debug-service trap); execution continues
- * after the instruction when it returns. */
+ * after the instruction when it returns.
+ * - vector 3 from a standalone int3 (CC) at addr never returns: the lifted
+ *   code ends the path there (a `return;` follows the call only to keep the
+ *   C well formed), so nothing after the CC runs (R47).
+ * - vector 0x2D from int 2Dh at addr: execution continues at addr + 2, or at
+ *   addr + 3 when the next byte is CC (`int 2Dh; int3`, which the NT-derived
+ *   kernel resumes past; the lifted code makes no call for that CC). */
 void uc2_interrupt(GuestContext *c, uint32_t addr, uint8_t vector);
 void uc2_cpuid(GuestContext *c);
 uint64_t uc2_rdtsc(GuestContext *c);

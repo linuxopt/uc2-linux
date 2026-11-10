@@ -183,6 +183,28 @@ fn interrupts() {
         c.contains("  uc2_interrupt(ctx, 0x00300000u, 0x3u);\n"),
         "{c}"
     );
+    // `int 2Dh; int3` is one unit (R56): one uc2_interrupt(.., 0x2d), then
+    // execution continues after the CC; nothing is emitted for the CC.
+    let c = lift(|a| {
+        a.db(&[0xCD, 0x2D, 0xCC])?;
+        a.leave()?;
+        a.ret_1(4)
+    });
+    assert_eq!(c.matches("uc2_interrupt(").count(), 1, "{c}");
+    assert!(
+        c.contains("  uc2_interrupt(ctx, 0x00300000u, 0x2du);\n"),
+        "{c}"
+    );
+    assert!(!c.contains("0x3u"), "{c}");
+    assert!(c.contains("/* 00300003: leave */"), "{c}");
+    assert!(c.contains("ctx->r[ESP] += 8;\n  return;"), "{c}");
+    // A CC after another interrupt is a standalone int3.
+    let c = lift(|a| a.db(&[0xCD, 0x03, 0xCC, 0x40]));
+    assert!(
+        c.contains("  uc2_interrupt(ctx, 0x00300002u, 0x3u);\n  return;\n"),
+        "{c}"
+    );
+    assert!(!c.contains("inc eax"), "{c}");
     let (c, lcx) = lift_bytes(&[0xCE]);
     assert!(c.contains("uc2_unimpl(ctx, 0x00300000u, \"Into\");"), "{c}");
     assert_eq!(lcx.unimpl.borrow().get("Into"), Some(&1));

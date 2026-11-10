@@ -13,8 +13,9 @@
 //! Supported: `nop`, the integer instructions (see [`int`]), `lock`
 //! atomics and `xchg` with memory (see `atomic`), string instructions
 //! (see `string`), system and privileged instructions as runtime calls
-//! (see `system`; `int3` is `uc2_interrupt(ctx, addr, 0x3u);` like `int 3`
-//! and ends the path),
+//! (see `system`; a standalone `int3` is `uc2_interrupt(ctx, addr, 0x3u);`
+//! like `int 3` and ends the path, R47; in an `int 2Dh; int3` pair the CC is
+//! not an instruction of its own and emits nothing, R56),
 //! the x87 FPU (see `x87`), SSE1 (see `sse`), MMX with the SSE1 integer
 //! extensions (see `mmx`; MMX registers alias the x87 registers), and
 //! control flow (calls and every terminator, see [`control`]).
@@ -200,8 +201,9 @@ fn lift_inst(out: &mut String, i: &Instruction, live: Flags, p: Option<&Program>
     }
     let body = match i.mnemonic() {
         Mnemonic::Nop => Some(String::new()),
-        // The same call as `int 3` (CD 03). Ends the path (discovery's
-        // `Halt`); the terminator returns.
+        // A standalone CC: the same call as `int 3` (CD 03). Ends the path
+        // (discovery's `Halt`); the terminator returns. (The CC of an
+        // `int 2Dh; int3` pair is never decoded, R56.)
         Mnemonic::Int3 => Some(format!(
             "  uc2_interrupt(ctx, 0x{:08x}u, 0x3u);\n",
             i.ip32()

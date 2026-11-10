@@ -7,6 +7,9 @@
 //!   port, size);` (value in AL/AX/EAX, port an imm8 or DX).
 //! * `sgdt`/`sidt m` → `uc2_store_table(ctx, ADDR, ea, 0/1);`.
 //! * `int imm8` → `uc2_interrupt(ctx, ADDR, imm);` (execution continues).
+//!   `int 2Dh` immediately followed by `int3` (CC) is one unit: the same
+//!   call, then execution continues after the CC (ADDR + 3); nothing is
+//!   emitted for the CC (R56).
 //! * `cli sti hlt ins* outs* wbinvd invd invlpg rdmsr wrmsr lgdt lidt lldt
 //!   sldt ltr str lmsw smsw clts` → `uc2_privileged(ctx, ADDR,
 //!   "<Mnemonic>");` and `mov crN/drN` → the same with the iced `Code` name

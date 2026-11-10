@@ -988,3 +988,37 @@ fn seed_inside_accepted_instruction_is_rejected() {
     assert_eq!(function_starts(&p), vec![CODE, l[0]]);
     assert_eq!(p.rejected_seeds, 1);
 }
+
+#[test]
+fn int_2d_then_int3_is_one_unit() {
+    // C2 (R56): `int 2Dh` (CD 2D) immediately followed by `int3` (CC) is the
+    // XAPI debug-service trap; the kernel resumes past the CC, so the path
+    // continues at +3:  entry: mov eax,1; int 2Dh; int3; leave; ret 4.
+    // A data constant pointing just past the pair (previous byte CC) would
+    // split the function and is rejected.
+    let code = vec![
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xCD, 0x2D, // int 2Dh
+        0xCC, // int3
+        0xC9, // leave
+        0xC2, 0x04, 0x00, // ret 4
+    ];
+    let p = discover(&img(code, dwords(&[CODE + 8, CODE + 8])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE]);
+    assert_eq!(p.rejected_seeds, 1);
+    let f = &p.functions[&CODE];
+    assert_eq!(f.blocks.len(), 1);
+    let b = &f.blocks[&CODE];
+    let ips: Vec<u32> = b.insts.iter().map(|i| i.ip32()).collect();
+    assert_eq!(ips, vec![CODE, CODE + 5, CODE + 8, CODE + 9]);
+    assert_eq!(b.term, Terminator::Ret { pop: 4 });
+
+    // A standalone int3 still ends the path (R47), as does one after any
+    // other interrupt.
+    for code in [vec![0x90, 0xCC, 0xC3], vec![0xCD, 0x03, 0xCC, 0xC3]] {
+        let p = discover(&img(code, vec![]), &[], &[]);
+        let b = &p.functions[&CODE].blocks[&CODE];
+        assert_eq!(b.term, Terminator::Halt);
+        assert_eq!(b.insts.last().unwrap().mnemonic(), iced_x86::Mnemonic::Int3);
+    }
+}

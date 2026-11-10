@@ -33,7 +33,7 @@
 //!   counted as unimplemented).
 //! * `Halt` → `uc2_unimpl(ctx, addr, "halt"); return;` (unless the halting
 //!   instruction already emitted its own call: `hlt`'s `uc2_privileged`,
-//!   `int3`'s `uc2_interrupt`, `ud2`'s `uc2_unimpl`).
+//!   a standalone `int3`'s `uc2_interrupt`, `ud2`'s `uc2_unimpl`).
 
 use super::operand::{self, reg_read};
 use super::{LiftCtx, LiftError, unimpl, unimpl_inst};

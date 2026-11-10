@@ -11,6 +11,8 @@
 //! accepted), or when an instruction of that code that can fall through
 //! (anything but a jmp, ret, switch or halt) ends exactly at it: such a
 //! seed is a data constant that would split real code (R55).
+//! `int 2Dh` immediately followed by `int3` is one 3-byte unit that falls
+//! through past the CC (R56); a standalone `int3` ends its path.
 //! Phase 2 builds every function's CFG against that final entry set. All
 //! sets are ordered, so the result does not depend on seed order.
 
@@ -135,6 +137,23 @@ fn decode(img: &dyn Image, va: u32) -> Option<Instruction> {
     }
     let last = va.checked_add(i.len() as u32 - 1)?;
     img.is_code(last).then_some(i)
+}
+
+/// Whether `i` is `int 2Dh` (CD 2D) immediately followed by an `int3` (CC)
+/// byte in code: the XAPI debug-service trap, after which the kernel
+/// resumes past the CC (R56).
+pub fn is_int2d_pair(img: &dyn Image, i: &Instruction) -> bool {
+    i.code() == Code::Int_imm8
+        && i.immediate8() == 0x2D
+        && img.is_code(i.next_ip32())
+        && img.read(i.next_ip32(), 1) == Some(&[0xCC][..])
+}
+
+/// Where control continues after `i` when it falls through: the next
+/// instruction, or past the CC of an `int 2Dh; int3` pair, which is one
+/// unit (the CC is never decoded as an instruction).
+fn next_ip(img: &dyn Image, i: &Instruction) -> u32 {
+    i.next_ip32() + is_int2d_pair(img, i) as u32
 }
 
 /// Instructions that end exactly at `end`, shortest first (decoding
@@ -346,7 +365,7 @@ impl Ctx<'_> {
                 out.insts.insert(
                     a,
                     Inst {
-                        len: i.len() as u8,
+                        len: (next_ip(self.img, &i) - a) as u8,
                         falls,
                     },
                 );
@@ -372,7 +391,7 @@ impl Ctx<'_> {
                     }
                     Flow::Indirect | Flow::Ret(_) | Flow::Halt => break,
                 }
-                a = i.next_ip32();
+                a = next_ip(self.img, &i);
             }
         }
         true
@@ -597,7 +616,7 @@ impl Ctx<'_> {
                     break;
                 }
                 insts.insert(a, i);
-                let next = i.next_ip32();
+                let next = next_ip(self.img, &i);
                 let mut leader = |t: u32| {
                     if leaders.insert(t) {
                         work.push(t);
@@ -656,7 +675,7 @@ impl Ctx<'_> {
                     b.term = t.clone();
                     break;
                 }
-                let n = i.next_ip32();
+                let n = next_ip(self.img, i);
                 if other_entry(n) {
                     b.term = Terminator::TailCall(n);
                     break;
@@ -765,7 +784,7 @@ fn snippet_pass(
                 break;
             }
             insts.insert(a, i);
-            let next = i.next_ip32();
+            let next = next_ip(img, &i);
             let mut leader = |t: u32| {
                 if leaders.insert(t) {
                     work.push(t);
@@ -829,7 +848,7 @@ fn snippet_pass(
                 b.term = t.clone();
                 break;
             }
-            let n = i.next_ip32();
+            let n = next_ip(img, i);
             if leaders.contains(&n) {
                 b.term = Terminator::Fallthrough(n);
                 break;
