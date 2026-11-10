@@ -21,6 +21,7 @@ macro_rules! require_native {
 const EAX: usize = 0;
 const ECX: usize = 1;
 const EDX: usize = 2;
+const EBX: usize = 3;
 const ESI: usize = 6;
 const EDI: usize = 7;
 const DF: u32 = 0x400;
@@ -671,9 +672,44 @@ fn fs_segment() {
             c.init.regs[EDI] = fs_base + 0x30;
             c
         },
+        // 64 D7: xlat fs:[ebx].
+        {
+            let mut c = case_from_bytes("xlatb fs:", vec![0x64, 0xD7]);
+            c.init.regs[EBX] = 0x40;
+            c.init.regs[EAX] = 0x1234_56F1;
+            c
+        },
     ];
     for c in &mut cases {
         c.init.fs_base = fs_base;
     }
     check("fs_segment", &cases);
+}
+
+// ---- xlatb -----------------------------------------------------------------------
+
+/// `xlatb` (D7): AL = [EBX + zero-extended AL]; the rest of EAX is kept.
+#[test]
+fn xlatb() {
+    require_native!();
+    let mut cases = Vec::new();
+    for base in [DATA + 0x8000, DATA + 0x10, DATA + 0xFF00] {
+        for v in V {
+            let mut c = case_from_bytes(&format!("xlatb ebx={base:#x} eax={v:#x}"), vec![0xD7]);
+            c.init.regs[EBX] = base;
+            c.init.regs[EAX] = v;
+            cases.push(c);
+        }
+    }
+    // Explicit ds: and a translation of a byte the code just stored.
+    cases.push(case_from_bytes("ds: xlatb", vec![0x3E, 0xD7]));
+    cases.push(case_from_asm(
+        "mov [ebx+0x85], cl; mov al, 0x85; xlatb",
+        |a| {
+            a.mov(byte_ptr(ebx + 0x85), cl)?;
+            a.mov(al, 0x85)?;
+            a.xlatb()
+        },
+    ));
+    check("xlatb", &cases);
 }

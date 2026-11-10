@@ -74,6 +74,7 @@ pub(super) fn lift(i: &Instruction, live: Flags) -> Option<String> {
         M::Popfd => misc::popfd(),
         M::Leave => misc::leave(i),
         M::Enter => misc::enter(i),
+        M::Xlatb => misc::xlatb(i),
         M::Lahf => misc::lahf(),
         M::Sahf => misc::flag_op(live, &flags::sahf(), Some("uint32_t h = ctx->r[EAX] >> 8;")),
         M::Clc => misc::flag_op(live, &flags::one(Flags::CF, "0"), None),

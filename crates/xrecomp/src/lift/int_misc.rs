@@ -1,13 +1,13 @@
 //! mov movzx movsx lea xchg bswap, setcc cmovcc, bt bts btr btc bsf bsr,
-//! push pop pushad popad pushfd popfd leave enter, lahf sahf clc stc cmc
-//! cld std.
+//! push pop pushad popad pushfd popfd leave enter, xlatb, lahf sahf clc stc
+//! cmc cld std.
 
 use super::cond::cond_expr;
 use super::flags::{self, Template};
 use super::int::{C, stype};
 use super::operand::{self, bits, ctype, ea, is_mem, read, write};
 use crate::liveness::Flags;
-use iced_x86::{Code, Instruction, Mnemonic, OpKind};
+use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 
 pub(super) fn mov(i: &Instruction) -> Option<String> {
     let w = bits(i, 0)?;
@@ -286,6 +286,23 @@ pub(super) fn enter(i: &Instruction) -> Option<String> {
         c.line(&format!("ctx->r[ESP] -= {size:#x}u;"));
     }
     c.done()
+}
+
+/// `xlatb` (32-bit addressing): AL = M8(<segment base> + EBX + AL), with
+/// `fs:` honoured like any memory operand (`gs:` and `67` BX+AL are not
+/// supported).
+pub(super) fn xlatb(i: &Instruction) -> Option<String> {
+    if i.code() != Code::Xlat_m8 || i.memory_base() != Register::EBX {
+        return None;
+    }
+    let base = match i.memory_segment() {
+        Register::FS => "ctx->fs_base + ",
+        Register::DS | Register::ES | Register::SS | Register::CS => "",
+        _ => return None,
+    };
+    Some(format!(
+        "  ctx->r[EAX] = (ctx->r[EAX] & 0xFFFFFF00u) | M8((uint32_t)({base}ctx->r[EBX] + (uint8_t)ctx->r[EAX]));\n"
+    ))
 }
 
 /// `lahf`: AH = SF ZF 0 AF 0 PF 1 CF.
