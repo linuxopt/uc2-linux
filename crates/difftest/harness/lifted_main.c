@@ -14,9 +14,10 @@
  *   ST(i): bytes 32+16i (10 significant bytes) in logical order;
  *     ctx->st[(ftop + i) & 7] = ST(i), as bytes into a zeroed long double
  *     (never through the host x87).
- *   MMp (physical p) = low 8 bytes of the ST((p - ftop) & 7) slot; loaded
- *     into ctx->mm[p], not written back (x87/MMX aliasing is not modeled yet).
- *   MXCSR: byte 24; XMMi: bytes 160+16i.
+ *   MMp is physical register p: bytes 0-7 of ctx->st[p] (guest.h, R39), so
+ *     MMX state is loaded and stored with ST(i), FTW and TOP.
+ *   MXCSR: byte 24; the output is the host MXCSR after the case (guest.h:
+ *     the host accumulates the sticky exception flags). XMMi: bytes 160+16i.
  * Other image bytes are copied from the input unchanged. */
 #define _GNU_SOURCE
 #include "difftest.h"
@@ -43,7 +44,6 @@ static void load_ctx(GuestContext *ctx, const dt_cpu *c) {
     uint32_t p = (ctx->ftop + i) & 7;
     memset(&ctx->st[p], 0, sizeof ctx->st[p]);
     memcpy(&ctx->st[p], slot, 10);
-    memcpy(&ctx->mm[p], slot, 8);
   }
   memcpy(&ctx->mxcsr, fx + 24, 4);
   for (int i = 0; i < 8; i++) memcpy(&ctx->xmm[i], fx + 160 + 16 * i, 16);
@@ -85,6 +85,7 @@ static void run(const dt_case *c, uint32_t index, dt_result *r) {
   uc2_fpu_fnclex();
   uc2dt_case_fns[index](&ctx);
   ctx.fsw = uc2_x87_fsw(&ctx);
+  ctx.mxcsr = _mm_getcsr();
   store_ctx(&r->cpu, &ctx, &c->cpu);
   dt_record_diffs(r, data, stack, &snap);
 }

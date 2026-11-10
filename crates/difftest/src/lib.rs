@@ -6,10 +6,11 @@
 //! the lifter in a 64-bit process (`harness/lifted_main.c`) — and compares
 //! GPRs, `EFLAGS & flags_mask`, the data and stack pages (the runners report
 //! only changed dwords, minus [`Case::mem_ignore`]), x87 (FCW, TOP,
-//! `FSW & fsw_mask`, tag byte, non-empty ST(i)),
-//! XMM0–7 and MXCSR. A native fault fails the case unless
-//! [`Case::expect_fault`] is set, in which case the lifted run must fault
-//! the same way.
+//! `FSW & fsw_mask`, tag byte, non-empty ST(i); MMX registers are the
+//! x87 registers, so MMX state is compared through these), XMM0–7 and
+//! MXCSR (the lifted side's exception flags are the host's). A native
+//! fault fails the case unless [`Case::expect_fault`] is set, in which case
+//! the lifted run must fault the same way.
 //!
 //! Layout: data page [`DATA`], stack page [`STACK`] (64 KiB each, patterned),
 //! code at [`CODE`]; a case's [`CpuState::fs_base`] gives `fs:` its base
