@@ -1,0 +1,6 @@
+name = "Unreal Championship 2 (USA, Europe) — Redump"
+xbe_sha1 = "1f6e3417b6a912b5d3503593fd54d9b7a92c4bd0"
+code_sections = [".text", "XMV", "D3DX", "DSOUND", "XNET", "XONLINE", "WMADEC", "XACTENG", "XGRPH", "D3D", "XPP"]
+extra_entries = []
+
+[functions]

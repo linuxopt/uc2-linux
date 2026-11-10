@@ -1,0 +1,163 @@
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FuncInfo {
+    pub name: String,
+    pub flags_live_out: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub xbe_sha1: String,
+    pub code_sections: Vec<String>,
+    pub extra_entries: Vec<u32>,
+    pub functions: BTreeMap<u32, FuncInfo>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileError {
+    #[error("cannot read profile {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid profile {path}: {msg}")]
+    Parse { path: PathBuf, msg: String },
+}
+
+#[derive(Deserialize)]
+struct RawFunc {
+    name: String,
+    #[serde(default)]
+    flags_live_out: bool,
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    name: String,
+    xbe_sha1: String,
+    #[serde(default)]
+    code_sections: Vec<String>,
+    #[serde(default)]
+    extra_entries: Vec<u32>,
+    #[serde(default)]
+    functions: BTreeMap<String, RawFunc>,
+}
+
+fn parse_addr(s: &str) -> Option<u32> {
+    let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    u32::from_str_radix(h, 16).ok()
+}
+
+impl Profile {
+    pub fn parse(text: &str, path: &Path) -> Result<Profile, ProfileError> {
+        let perr = |msg: String| ProfileError::Parse {
+            path: path.to_path_buf(),
+            msg,
+        };
+        let raw: Raw = toml::from_str(text).map_err(|e| perr(e.to_string()))?;
+        let mut functions = BTreeMap::new();
+        for (k, f) in raw.functions {
+            let addr = parse_addr(&k).ok_or_else(|| perr(format!("bad function address '{k}'")))?;
+            functions.insert(
+                addr,
+                FuncInfo {
+                    name: f.name,
+                    flags_live_out: f.flags_live_out,
+                },
+            );
+        }
+        Ok(Profile {
+            name: raw.name,
+            xbe_sha1: raw.xbe_sha1.to_lowercase(),
+            code_sections: raw.code_sections,
+            extra_entries: raw.extra_entries,
+            functions,
+        })
+    }
+
+    /// Loads `<dir>/<sha1>.toml`; `Ok(None)` when no such profile exists.
+    pub fn load_for(sha1: &str, dir: &Path) -> Result<Option<Profile>, ProfileError> {
+        let sha1 = sha1.to_lowercase();
+        // Only plain hex names are valid; never let this escape `dir`.
+        if sha1.is_empty() || !sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let path = dir.join(format!("{sha1}.toml"));
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(ProfileError::Io { path, source }),
+        };
+        let p = Profile::parse(&text, &path)?;
+        if p.xbe_sha1 != sha1 {
+            return Err(ProfileError::Parse {
+                path,
+                msg: format!("xbe_sha1 '{}' does not match file name", p.xbe_sha1),
+            });
+        }
+        Ok(Some(p))
+    }
+}
+
+pub fn profiles_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("UC2_PROFILES") {
+        return PathBuf::from(d);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("share/uc2-native/profiles"))
+        {
+            if d.is_dir() {
+                return d;
+            }
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_functions_and_entries() {
+        let t = r#"
+name = "T"
+xbe_sha1 = "ABCD"
+code_sections = [".text"]
+extra_entries = [0x401000]
+[functions."0x00123456"]
+name = "foo"
+flags_live_out = true
+"#;
+        let p = Profile::parse(t, Path::new("x")).unwrap();
+        assert_eq!(p.xbe_sha1, "abcd");
+        assert_eq!(p.extra_entries, vec![0x401000]);
+        assert_eq!(
+            p.functions[&0x123456],
+            FuncInfo {
+                name: "foo".into(),
+                flags_live_out: true
+            }
+        );
+    }
+
+    #[test]
+    fn bad_address_is_error() {
+        let t = "name=\"T\"\nxbe_sha1=\"ab\"\n[functions.\"zz\"]\nname=\"f\"\n";
+        assert!(Profile::parse(t, Path::new("x")).is_err());
+    }
+
+    #[test]
+    fn missing_profile_is_none() {
+        let d = std::env::temp_dir();
+        assert!(Profile::load_for("0123abcd", &d).unwrap().is_none());
+        assert!(Profile::load_for("../x", &d).unwrap().is_none());
+    }
+}
