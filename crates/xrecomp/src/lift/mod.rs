@@ -10,13 +10,17 @@
 //! instructions become `uc2_unimpl(ctx, addr, "<Mnemonic>");` and are
 //! counted in [`LiftCtx::unimpl`]; the lifter never panics on guest code.
 //!
-//! Supported: `nop`, the integer instructions (see [`int`]), and control
-//! flow (calls and every terminator, see [`control`]).
+//! Supported: `nop`, the integer instructions (see [`int`]), `lock`
+//! atomics and `xchg` with memory (see `atomic`), string instructions
+//! (see `string`), system and privileged instructions as runtime calls
+//! (see `system`; `int3` is `uc2_unimpl(.., "int3")` and ends the path),
+//! and control flow (calls and every terminator, see [`control`]).
 //!
 //! Callees are named `f_%08x`; [`prototypes`] lists the declarations a
 //! function's C needs besides `guest.h` (Task 16 puts the union of them at
 //! the top of each shard).
 
+mod atomic;
 pub mod cond;
 mod control;
 mod flags;
@@ -26,6 +30,8 @@ mod int_misc;
 mod int_muldiv;
 mod int_shift;
 mod operand;
+mod string;
+mod system;
 
 use crate::discover::{Block, Function, Program, discover_snippet};
 use crate::liveness::{self, Flags};
@@ -176,6 +182,13 @@ fn lift_inst(out: &mut String, i: &Instruction, live: Flags, p: Option<&Program>
     }
     let body = match i.mnemonic() {
         Mnemonic::Nop => Some(String::new()),
+        Mnemonic::Int3 => {
+            // Ends the path (discovery's `Halt`); the terminator returns.
+            unimpl(out, i.ip32(), "int3", cx);
+            return;
+        }
+        _ if string::is_string(i) => string::lift(i, live),
+        _ if system::is_system(i) => system::lift(i),
         _ => int::lift(i, live),
     };
     match body {

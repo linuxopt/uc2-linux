@@ -33,22 +33,15 @@ pub(super) fn lea(i: &Instruction) -> Option<String> {
     Some(format!("  {}\n", write(i, 0, w, &operand::offset(i)?)?))
 }
 
-/// `xchg`: a memory operand is written first (its address may use the
-/// register being exchanged).
+/// `xchg` of two registers (with memory it is atomic: `atomic::xchg`).
 pub(super) fn xchg(i: &Instruction) -> Option<String> {
     let w = bits(i, 0)?;
     let (a, b) = (read(i, 0, w)?, read(i, 1, w)?);
-    let (w0, w1) = (write(i, 0, w, "b")?, write(i, 1, w, "a")?);
     let mut c = C::new();
     c.open("");
     c.line(&format!("{} a = {a}, b = {b};", ctype(w)));
-    if is_mem(i, 1) {
-        c.line(&w1);
-        c.line(&w0);
-    } else {
-        c.line(&w0);
-        c.line(&w1);
-    }
+    c.line(&write(i, 0, w, "b")?);
+    c.line(&write(i, 1, w, "a")?);
     c.close();
     c.done()
 }

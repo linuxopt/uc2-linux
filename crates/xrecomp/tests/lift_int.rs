@@ -102,8 +102,6 @@ fn divide_checks_before_dividing() {
 #[test]
 fn unsupported_forms_fall_back_to_unimpl() {
     for (bytes, what) in [
-        // lock add [ebx], eax (atomics are Task 12)
-        (vec![0xF0, 0x01, 0x03], "Add"),
         // enter 8, 1 (nesting)
         (vec![0xC8, 0x08, 0x00, 0x01], "Enter"),
         // bswap ax (undefined)

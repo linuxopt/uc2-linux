@@ -5,11 +5,12 @@
 //! instructions, setcc/cmovcc, stack and flag instructions).
 //!
 //! Every lifter returns `None` for a form it does not support, which the
-//! caller lowers to `uc2_unimpl`. `lock`-prefixed instructions are left to
-//! the atomic lowering (Task 12) and return `None` here.
+//! caller lowers to `uc2_unimpl`. `lock`-prefixed instructions and `xchg`
+//! with a memory operand go to the atomic lowering ([`super::atomic`]).
 
 use super::flags::{self, Template};
-use super::{int_alu as alu, int_misc as misc, int_muldiv as muldiv, int_shift as shift};
+use super::operand::is_mem;
+use super::{atomic, int_alu as alu, int_misc as misc, int_muldiv as muldiv, int_shift as shift};
 use crate::liveness::Flags;
 use iced_x86::{Instruction, Mnemonic};
 
@@ -20,7 +21,7 @@ pub(super) fn lift(i: &Instruction, live: Flags) -> Option<String> {
     use alu::Alu;
     use flags::Shift;
     if i.has_lock_prefix() {
-        return None;
+        return atomic::lift(i, live);
     }
     match i.mnemonic() {
         M::Add => alu::binary(i, live, Alu::Add),
@@ -58,6 +59,7 @@ pub(super) fn lift(i: &Instruction, live: Flags) -> Option<String> {
         M::Movzx => misc::movx(i, false),
         M::Movsx => misc::movx(i, true),
         M::Lea => misc::lea(i),
+        M::Xchg if is_mem(i, 0) || is_mem(i, 1) => atomic::xchg(i),
         M::Xchg => misc::xchg(i),
         M::Bswap => misc::bswap(i),
         m if is_setcc(m) => misc::setcc(i),
@@ -182,6 +184,12 @@ impl C {
     pub fn close(&mut self) {
         self.depth -= 1;
         self.line("}");
+    }
+
+    /// `} tail` (e.g. the `while (…);` of a `do` block).
+    pub fn close_with(&mut self, tail: &str) {
+        self.depth -= 1;
+        self.line(&format!("}} {tail}"));
     }
 
     /// Assignments of the live flags among `t`.

@@ -28,7 +28,8 @@
 //!   edge, so the C `default` is unreachable for a bounded table (it is not
 //!   counted as unimplemented).
 //! * `Halt` → `uc2_unimpl(ctx, addr, "halt"); return;` (unless the halting
-//!   instruction already emitted its own).
+//!   instruction already emitted its own call: `hlt`'s `uc2_privileged`,
+//!   `int3`'s or `ud2`'s `uc2_unimpl`).
 
 use super::operand::{self, reg_read};
 use super::{LiftCtx, LiftError, unimpl, unimpl_inst};
@@ -281,8 +282,8 @@ pub(super) fn terminator(
         },
         Terminator::Halt => {
             match b.insts.last() {
-                // A halting instruction (hlt, int3, ud2) already emitted
-                // its own uc2_unimpl.
+                // A halting instruction already emitted its own call
+                // (hlt: uc2_privileged; int3, ud2: uc2_unimpl).
                 Some(i) if !super::is_branch(i) && super::halts(i) => {}
                 // A branch out of a snippet.
                 Some(i) if super::is_branch(i) => unimpl_inst(out, i, cx),
