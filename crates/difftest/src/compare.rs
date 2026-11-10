@@ -185,8 +185,10 @@ pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) ->
         if nc.ftw() >> ((nc.ftop() as usize + i) & 7) & 1 == 0 {
             continue;
         }
+        // Bit-exact unless the case allows a tolerance (R58): `ext_ulps`
+        // ignores the explicit integer bit (MMX bit 63) and the sign of 0.
         let (a, b) = (nc.st(i), lc.st(i));
-        if a != b && ext_ulps(&a, &b) > c.fp_ulps as u128 {
+        if a != b && (c.fp_ulps == 0 || ext_ulps(&a, &b) > c.fp_ulps as u128) {
             o.push(format!("ST({i})"), ext_hex(&a), ext_hex(&b));
         }
     }
@@ -349,5 +351,40 @@ mod tests {
         // Largest denormal to smallest normal.
         let (dmax, nmin) = (ext(false, 0, u64::MAX >> 1), ext(false, 1, 1 << 63));
         assert_eq!(ext_ulps(&dmax, &nmin), 1);
+    }
+
+    /// R58: with `fp_ulps == 0` (the default) ST compares bit-exactly, so
+    /// the explicit integer bit (MMX bit 63) and the sign of zero count,
+    /// although `ext_ulps` ignores both.
+    #[test]
+    fn st_compare_is_bit_exact_without_tolerance() {
+        let fields = |c: &Case, a: [u8; 10], b: [u8; 10]| -> Vec<String> {
+            let (mut n, mut l) = (outcome(&[]), outcome(&[]));
+            n.cpu.set_ftw(1);
+            n.cpu.set_st(0, a);
+            l.cpu.set_ftw(1);
+            l.cpu.set_st(0, b);
+            compare(c, &n, &l, None)
+                .into_iter()
+                .map(|m| m.field)
+                .collect()
+        };
+        let mut c = case_from_bytes("st", vec![0x90]);
+        let mmx = ext(false, 0x7FFF, 0x8000_0000_0000_1234);
+        let mmx63 = ext(false, 0x7FFF, 0x0000_0000_0000_1234);
+        assert_eq!(ext_ulps(&mmx, &mmx63), 0);
+        assert_eq!(fields(&c, mmx, mmx63), ["ST(0)"]);
+        let (pz, nz) = (ext(false, 0, 0), ext(true, 0, 0));
+        assert_eq!(fields(&c, pz, nz), ["ST(0)"]);
+        assert!(fields(&c, pz, pz).is_empty());
+        // With a tolerance, values within it still pass.
+        c.fp_ulps = 2;
+        let one = ext(false, 0x3FFF, 1 << 63);
+        let below_one = ext(false, 0x3FFE, u64::MAX);
+        assert!(fields(&c, one, below_one).is_empty());
+        assert_eq!(
+            fields(&c, one, ext(false, 0x3FFF, (1 << 63) + 3)),
+            ["ST(0)"]
+        );
     }
 }
