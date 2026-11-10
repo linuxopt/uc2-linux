@@ -11,16 +11,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Exact flags for generated C (the lifted runner and its runtime stub).
-pub(crate) const GENERATED_C_FLAGS: &[&str] = &[
-    "-std=c11",
-    "-O1",
-    "-fPIC",
-    "-fno-strict-aliasing",
-    "-fwrapv",
-    "-ffp-model=strict",
-    "-mno-red-zone",
-];
+use xrecomp::GENERATED_C_FLAGS;
 const WARN_FLAGS: &[&str] = &["-Wall", "-Wextra", "-Werror"];
 /// The native runner: 32-bit and non-PIE (the trampoline addresses its
 /// globals absolutely).

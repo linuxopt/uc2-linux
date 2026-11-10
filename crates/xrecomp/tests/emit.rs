@@ -1,0 +1,243 @@
+//! The sharded C emitter, the `lift` command and `scripts/compile-check.sh`.
+
+use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use xrecomp::discover::{Program, discover};
+use xrecomp::emit::emit;
+use xrecomp::image::TestImage;
+use xrecomp::lift::LiftCtx;
+use xrecomp::profile::{FuncInfo, Profile};
+
+const CODE: u32 = 0x0040_1000;
+const N: u32 = 1203;
+
+/// Entry calls the other 1 202 functions, each a lone `ret`.
+fn big_program() -> Program {
+    let calls = N - 1;
+    let entry_len = calls * 5 + 1;
+    let mut code = Vec::new();
+    for i in 0..calls {
+        let target = CODE + entry_len + i;
+        let next = CODE + (i + 1) * 5;
+        code.push(0xE8);
+        code.extend_from_slice(&target.wrapping_sub(next).to_le_bytes());
+    }
+    code.push(0xC3);
+    code.extend(std::iter::repeat_n(0xC3, calls as usize));
+    let img = TestImage {
+        code: vec![(CODE, code)],
+        data: vec![],
+        entry: CODE,
+    };
+    let p = discover(&img, &[], &[]);
+    assert_eq!(p.functions.len(), N as usize);
+    p
+}
+
+fn profile_with(addr: u32, name: &str) -> Profile {
+    Profile {
+        name: "t".into(),
+        xbe_sha1: "ab".repeat(20),
+        code_sections: vec![],
+        extra_entries: vec![],
+        functions: BTreeMap::from([(
+            addr,
+            FuncInfo {
+                name: name.into(),
+                flags_live_out: false,
+            },
+        )]),
+    }
+}
+
+fn listing(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_file())
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/compile-check.sh")
+}
+
+#[test]
+fn shards_table_symbols_report_and_compile() {
+    let p = big_program();
+    let prof = profile_with(CODE + 5 * N, "named_fn");
+    let cx = LiftCtx {
+        profile: Some(&prof),
+        ..LiftCtx::default()
+    };
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("out dir (x,y)");
+    let r = emit(&p, &cx, &out, 500).unwrap();
+    assert_eq!((r.functions, r.shards), (N as usize, 3));
+    assert!(r.unimpl.is_empty());
+
+    let files = listing(&out);
+    let names: Vec<&str> = files.keys().map(|s| s.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "cflags.txt",
+            "functions.c",
+            "report.json",
+            "shard_0000.c",
+            "shard_0001.c",
+            "shard_0002.c",
+            "symbols.tsv"
+        ]
+    );
+    let s0 = String::from_utf8(files["shard_0000.c"].clone()).unwrap();
+    assert!(s0.starts_with("#include <uc2rt/guest.h>\n"));
+    assert_eq!(s0.matches(") {\n  (void)ctx;").count(), 500);
+
+    // functions.c: strictly ascending addresses, count matches.
+    let fc = String::from_utf8(files["functions.c"].clone()).unwrap();
+    assert!(fc.starts_with("#include <uc2rt/guest.h>\n"));
+    assert!(fc.contains(&format!("const uint32_t uc2_func_count = {N};")));
+    let addrs: Vec<u32> = fc
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("{0x"))
+        .map(|l| u32::from_str_radix(&l[..8], 16).unwrap())
+        .collect();
+    assert_eq!(addrs.len(), N as usize);
+    assert!(addrs.windows(2).all(|w| w[0] < w[1]));
+    assert!(fc.contains("const UC2FuncEntry uc2_func_table[] = {"));
+
+    // symbols.tsv: header-less, ascending, profile name for one function.
+    let sy = String::from_utf8(files["symbols.tsv"].clone()).unwrap();
+    let lines: Vec<&str> = sy.lines().collect();
+    assert_eq!(lines.len(), N as usize);
+    assert_eq!(lines[0], "0x00401000\tf_00401000");
+    assert!(lines.contains(&format!("0x{:08x}\tnamed_fn", CODE + 5 * N).as_str()));
+    assert!(lines.windows(2).all(|w| w[0] < w[1]));
+
+    // cflags.txt is the library constant, one flag per line.
+    let cf = String::from_utf8(files["cflags.txt"].clone()).unwrap();
+    assert_eq!(
+        cf.lines().collect::<Vec<_>>(),
+        xrecomp::GENERATED_C_FLAGS.to_vec()
+    );
+
+    let rep: serde_json::Value = serde_json::from_slice(&files["report.json"]).unwrap();
+    assert_eq!(rep["functions"], N);
+    assert_eq!(rep["blocks"], N);
+    assert_eq!(rep["instructions"], 2 * N - 1);
+    assert_eq!(rep["shards"], 3);
+    assert_eq!(rep["xbe_sha1"], "ab".repeat(20));
+    assert_eq!(rep["xrecomp_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(rep["unimpl"], serde_json::json!({}));
+    assert_eq!(rep["bad_decodes"], serde_json::json!([]));
+
+    let o = Command::new("bash")
+        .arg(script())
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "compile-check failed:\n{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let so = String::from_utf8_lossy(&o.stdout);
+    assert!(so.contains("elapsed=") && so.contains("objects=4"), "{so}");
+    assert!(out.join("uc2_game_check.so").is_file());
+}
+
+#[test]
+fn identical_input_gives_identical_files() {
+    let p = big_program();
+    let cx = LiftCtx::default();
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    emit(&p, &cx, &a, 300).unwrap();
+    emit(&p, &cx, &b, 300).unwrap();
+    assert_eq!(listing(&a), listing(&b));
+}
+
+#[test]
+fn reemit_removes_stale_generated_files_only() {
+    let p = big_program();
+    let cx = LiftCtx::default();
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("o");
+    emit(&p, &cx, &out, 100).unwrap();
+    std::fs::write(out.join("keep.txt"), "mine").unwrap();
+    let r = emit(&p, &cx, &out, 1000).unwrap();
+    assert_eq!(r.shards, 2);
+    let l = listing(&out);
+    assert!(l.contains_key("keep.txt") && !l.contains_key("shard_0002.c"));
+    assert_eq!(l.keys().filter(|k| k.starts_with("shard_")).count(), 2);
+}
+
+// ---- CLI ---------------------------------------------------------------------------
+
+fn sha1_hex(b: &[u8]) -> String {
+    Sha1::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Runs `xrecomp lift` on a one-function disc whose code is `code`.
+fn lift_cli(code: &[u8], extra: &[&str]) -> (i32, String, String, PathBuf, tempfile::TempDir) {
+    let t = tempfile::tempdir().unwrap();
+    let xbe = xbe::testxbe::build_xbe(&[(".text", 0x11000, code, 0x1000)], 0x11000);
+    let iso = xdvdfs::testimg::build_xiso(&[("default.xbe", &xbe)]);
+    let ip = t.path().join("g (USA, Europe).iso");
+    std::fs::write(&ip, iso).unwrap();
+    let sha = sha1_hex(&xbe);
+    let pd = t.path().join("profiles");
+    std::fs::create_dir(&pd).unwrap();
+    std::fs::write(
+        pd.join(format!("{sha}.toml")),
+        format!("name = \"T\"\nxbe_sha1 = \"{sha}\"\ncode_sections = [\".text\"]\n"),
+    )
+    .unwrap();
+    let out = t.path().join("out");
+    let o = Command::new(env!("CARGO_BIN_EXE_xrecomp"))
+        .arg("lift")
+        .arg(&ip)
+        .arg("-o")
+        .arg(&out)
+        .args(extra)
+        .env("UC2_PROFILES", &pd)
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap(),
+        String::from_utf8(o.stdout).unwrap(),
+        String::from_utf8(o.stderr).unwrap(),
+        out,
+        t,
+    )
+}
+
+#[test]
+fn cli_clean_program_exits_0() {
+    let (code, stdout, err, out, _t) = lift_cli(&[0x90, 0xC3], &["--shard", "7", "--check-ret"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(stdout, "functions=1 shards=1 unimpl=0 kinds=0\n");
+    assert!(out.join("shard_0000.c").is_file());
+}
+
+#[test]
+fn cli_unimplemented_instruction_exits_3_but_writes_output() {
+    // `into` is not lifted.
+    let (code, stdout, err, out, _t) = lift_cli(&[0xCE, 0xC3], &[]);
+    assert_eq!(code, 3, "{err}");
+    assert_eq!(stdout, "functions=1 shards=1 unimpl=1 kinds=1\n");
+    let rep: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(rep["unimpl"]["Into"], 1);
+    assert!(rep["xbe_sha1"].as_str().unwrap().len() == 40);
+}

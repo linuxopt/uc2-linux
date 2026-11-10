@@ -7,6 +7,7 @@ use iced_x86::{BlockEncoderOptions, IcedError, Instruction};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use xrecomp::GENERATED_C_FLAGS;
 use xrecomp::discover::{Program, Terminator, discover};
 use xrecomp::image::TestImage;
 use xrecomp::lift::{
@@ -437,16 +438,6 @@ fn kernel_slots_from_an_xbe() {
 }
 
 // ---- compile the whole program -------------------------------------------------------
-
-const GENERATED_C_FLAGS: &[&str] = &[
-    "-std=c11",
-    "-O1",
-    "-fPIC",
-    "-fno-strict-aliasing",
-    "-fwrapv",
-    "-ffp-model=strict",
-    "-mno-red-zone",
-];
 
 #[test]
 fn whole_program_compiles_warning_free() {

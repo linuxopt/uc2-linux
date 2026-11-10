@@ -31,6 +31,24 @@ enum Cmd {
         #[arg(long)]
         census: Option<PathBuf>,
     },
+    /// Discover, lift and write the whole program as sharded C files.
+    /// Exits 3 when some instructions are unimplemented (output is still
+    /// written).
+    Lift {
+        path: PathBuf,
+        /// Output directory (created if missing).
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Extra function entries: one hex address per line, `#` comments.
+        #[arg(long)]
+        hints: Option<PathBuf>,
+        /// Check popped return addresses against the expected ones.
+        #[arg(long)]
+        check_ret: bool,
+        /// Functions per shard file.
+        #[arg(long, default_value_t = 500)]
+        shard: usize,
+    },
 }
 
 fn parse_hints(text: &str) -> Result<Vec<u32>, String> {
@@ -47,7 +65,8 @@ fn parse_hints(text: &str) -> Result<Vec<u32>, String> {
         .collect()
 }
 
-fn discover(path: &Path, hints: Option<&Path>, census: Option<&Path>) -> Result<(), String> {
+/// Opens the disc, parses its XBE and loads the matching profile.
+fn open_game(path: &Path) -> Result<(xbe::Xbe, Profile), String> {
     let fs = xdvdfs::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let bytes = fs
         .read("default.xbe")
@@ -60,12 +79,21 @@ fn discover(path: &Path, hints: Option<&Path>, census: Option<&Path>) -> Result<
     let profile = Profile::load_for(&sha1, &profiles_dir())
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no profile for XBE sha1 {sha1}"))?;
-    let hints = match hints {
+    Ok((x, profile))
+}
+
+fn read_hints(hints: Option<&Path>) -> Result<Vec<u32>, String> {
+    match hints {
         Some(h) => {
-            parse_hints(&std::fs::read_to_string(h).map_err(|e| format!("{}: {e}", h.display()))?)?
+            parse_hints(&std::fs::read_to_string(h).map_err(|e| format!("{}: {e}", h.display()))?)
         }
-        None => Vec::new(),
-    };
+        None => Ok(Vec::new()),
+    }
+}
+
+fn discover(path: &Path, hints: Option<&Path>, census: Option<&Path>) -> Result<(), String> {
+    let (x, profile) = open_game(path)?;
+    let hints = read_hints(hints)?;
     let img = XbeImage::new(&x, &profile);
     let p = xrecomp::discover::discover(&img, &profile.extra_entries, &hints);
     let blocks = p.functions.values().map(|f| f.blocks.len()).sum::<usize>();
@@ -89,6 +117,39 @@ fn discover(path: &Path, hints: Option<&Path>, census: Option<&Path>) -> Result<
         std::fs::write(c, json + "\n").map_err(|e| format!("{}: {e}", c.display()))?;
     }
     Ok(())
+}
+
+fn lift(
+    path: &Path,
+    out: &Path,
+    hints: Option<&Path>,
+    check_ret: bool,
+    shard: usize,
+) -> Result<ExitCode, String> {
+    let (x, profile) = open_game(path)?;
+    let hints = read_hints(hints)?;
+    let img = XbeImage::new(&x, &profile);
+    let p = xrecomp::discover::discover(&img, &profile.extra_entries, &hints);
+    let cx = xrecomp::lift::LiftCtx {
+        kernel_thunk: xrecomp::image::Image::kernel_thunk(&img),
+        kernel_slots: xrecomp::lift::kernel_slots_from_xbe(&x),
+        profile: Some(&profile),
+        check_ret,
+        ..Default::default()
+    };
+    let r = xrecomp::emit::emit(&p, &cx, out, shard).map_err(|e| e.to_string())?;
+    let total: u64 = r.unimpl.values().sum();
+    println!(
+        "functions={} shards={} unimpl={total} kinds={}",
+        r.functions,
+        r.shards,
+        r.unimpl.len()
+    );
+    Ok(if total == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
 }
 
 fn main() -> ExitCode {
@@ -124,6 +185,19 @@ fn main() -> ExitCode {
             census,
         } => match discover(&path, hints.as_deref(), census.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Cmd::Lift {
+            path,
+            out,
+            hints,
+            check_ret,
+            shard,
+        } => match lift(&path, &out, hints.as_deref(), check_ret, shard) {
+            Ok(c) => c,
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE
