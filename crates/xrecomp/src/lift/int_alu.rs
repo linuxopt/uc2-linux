@@ -53,6 +53,9 @@ pub(super) fn binary(i: &Instruction, live: Flags, op: Alu) -> Option<String> {
     ));
     if writes {
         c.line(&write(i, 0, w, "r")?);
+    } else if !flags::uses(live, &t, "r") {
+        // cmp/test whose live flags do not need the result (e.g. only CF).
+        c.line("(void)r;");
     }
     c.flags(live, &t);
     c.close();

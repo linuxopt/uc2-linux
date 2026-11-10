@@ -89,3 +89,47 @@ fn truncated_instruction_is_halt() {
     assert_eq!(b.insts.len(), 1);
     assert_eq!(b.term, Terminator::Halt);
 }
+
+/// cmp eax, 2; ja def; jmp [eax*4 + table]; table: c0 c1 c2;
+/// c0: inc eax; ret  c1: inc ecx; ret  c2: inc edx; ret  def: inc ebx
+fn switch_snippet(c2: u32) -> Vec<u8> {
+    let mut code = vec![0x83, 0xF8, 0x02, 0x77, 0x19, 0xFF, 0x24, 0x85];
+    code.extend((VA + 12).to_le_bytes());
+    for t in [VA + 24, VA + 26, c2] {
+        code.extend(t.to_le_bytes());
+    }
+    code.extend([0x40, 0xC3, 0x41, 0xC3, 0x42, 0xC3, 0x43]);
+    code
+}
+
+#[test]
+fn in_snippet_jump_table_is_a_switch_and_never_decoded() {
+    let code = switch_snippet(VA + 28);
+    let f = discover_snippet(&code, VA);
+    let sw = &f.blocks[&(VA + 5)];
+    assert_eq!(
+        sw.term,
+        Terminator::Switch {
+            table: VA + 12,
+            targets: vec![VA + 24, VA + 26, VA + 28],
+        }
+    );
+    for b in f.blocks.values() {
+        for i in &b.insts {
+            let (s, e) = (i.ip32(), i.next_ip32());
+            assert!(
+                e <= VA + 12 || s >= VA + 24,
+                "decoded table bytes: {i} at {s:#x}"
+            );
+        }
+    }
+    assert_eq!(f.blocks[&(VA + 30)].term, Terminator::Exit, "default");
+    assert_eq!(f.blocks[&(VA + 24)].term, Terminator::Ret { pop: 0 });
+}
+
+#[test]
+fn in_snippet_jump_table_leaving_the_snippet_is_an_indirect_jump() {
+    let code = switch_snippet(0x0040_0000);
+    let f = discover_snippet(&code, VA);
+    assert_eq!(f.blocks[&(VA + 5)].term, Terminator::IndirectJump);
+}

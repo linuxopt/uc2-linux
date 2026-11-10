@@ -1,0 +1,60 @@
+//! Gated on `UC2_ISO`: lifts every function of the real XBE in memory and
+//! checks that none fails (emission and compilation are Tasks 16/17). Run
+//! with `--release`.
+
+use std::path::Path;
+use std::time::Instant;
+use xrecomp::discover::discover;
+use xrecomp::image::{Image, XbeImage};
+use xrecomp::lift::{LiftCtx, kernel_slots_from_xbe, lift_function};
+use xrecomp::profile::{Profile, profiles_dir};
+
+#[test]
+fn real_lift() {
+    let Ok(iso) = std::env::var("UC2_ISO") else {
+        eprintln!("UC2_ISO not set; skipping real lift test");
+        return;
+    };
+    let fs = xdvdfs::open(Path::new(&iso)).unwrap();
+    let x = xbe::Xbe::parse(fs.read("default.xbe").unwrap()).unwrap();
+    let profile = Profile::load_for("1f6e3417b6a912b5d3503593fd54d9b7a92c4bd0", &profiles_dir())
+        .unwrap()
+        .unwrap();
+    let img = XbeImage::new(&x, &profile);
+    let p = discover(&img, &profile.extra_entries, &[]);
+    let cx = LiftCtx {
+        kernel_thunk: img.kernel_thunk(),
+        kernel_slots: kernel_slots_from_xbe(&x),
+        profile: Some(&profile),
+        check_ret: true,
+        ..LiftCtx::default()
+    };
+    let t = Instant::now();
+    let mut errors = Vec::new();
+    let mut bytes = 0usize;
+    for f in p.functions.values() {
+        match lift_function(&p, f, &cx) {
+            Ok(c) => bytes += c.len(),
+            Err(e) => errors.push((f.start, e)),
+        }
+    }
+    let elapsed = t.elapsed();
+    let mut hist: Vec<(String, u64)> = cx.unimpl.borrow().clone().into_iter().collect();
+    hist.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let total: u64 = hist.iter().map(|h| h.1).sum();
+    eprintln!(
+        "functions={} lifted={} lift_errors={} c_bytes={bytes} unimpl_total={total} unimpl_kinds={} time={elapsed:?}",
+        p.functions.len(),
+        p.functions.len() - errors.len(),
+        errors.len(),
+        hist.len()
+    );
+    for (what, n) in hist.iter().take(30) {
+        eprintln!("  {n:>8}  {what}");
+    }
+    assert!(
+        errors.is_empty(),
+        "lift errors: {:x?}",
+        &errors[..errors.len().min(20)]
+    );
+}

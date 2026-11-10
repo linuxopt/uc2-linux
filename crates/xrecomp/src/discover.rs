@@ -604,19 +604,43 @@ pub fn discover(img: &dyn Image, extra_entries: &[u32], hints: &[u32]) -> Progra
 }
 
 /// The CFG of a self-contained code snippet at `va` (difftest cases): plain
-/// recursive descent over exactly `code`, with no seed heuristics or jump
-/// tables. Any edge or fall-through to `va + code.len()` ends the snippet
-/// (`Terminator::Exit`; a `Branch` to it targets an empty `Exit` block
-/// there). An edge outside `[va, va + len]`, or an undecodable or truncated
-/// instruction, ends its block with `Halt`. Calls do not end blocks.
+/// recursive descent over exactly `code`, with no seed heuristics. Any edge
+/// or fall-through to `va + code.len()` ends the snippet
+/// (`Terminator::Exit`; a `Branch` or `Switch` to it targets an empty `Exit`
+/// block there). An edge outside `[va, va + len]`, or an undecodable or
+/// truncated instruction, ends its block with `Halt`. Calls do not end
+/// blocks. Jump tables inside the snippet are recognised as in [`discover`]
+/// (R29); their bytes are never decoded, and a switch with a target outside
+/// the snippet stays an `IndirectJump`.
 pub fn discover_snippet(code: &[u8], va: u32) -> Function {
-    let end = va.wrapping_add(code.len() as u32);
     let img = crate::image::TestImage {
         code: vec![(va, code.to_vec())],
         data: vec![],
         entry: va,
     };
+    // Tables found by one pass are blocked from the start of the next, until
+    // a pass finds no new table.
+    let mut blocked = RangeSet::default();
+    loop {
+        let (f, tables) = snippet_pass(&img, code.len() as u32, va, &blocked);
+        if tables == blocked {
+            return f;
+        }
+        blocked = tables;
+    }
+}
+
+/// One [`discover_snippet`] pass with `blocked` table bytes never decoded;
+/// also returns `blocked` plus the tables found.
+fn snippet_pass(
+    img: &crate::image::TestImage,
+    len: u32,
+    va: u32,
+    blocked: &RangeSet,
+) -> (Function, RangeSet) {
+    let end = va.wrapping_add(len);
     let in_range = |t: u32| (va..=end).contains(&t);
+    let mut tables = blocked.clone();
     let mut insts: HashMap<u32, Instruction> = HashMap::new();
     let mut ends: HashMap<u32, Terminator> = HashMap::new();
     let mut leaders = BTreeSet::from([va]);
@@ -629,7 +653,10 @@ pub fn discover_snippet(code: &[u8], va: u32) -> Function {
                 leaders.insert(a);
                 break;
             }
-            let Some(i) = decode(&img, a) else { break };
+            let Some(i) = decode(img, a) else { break };
+            if blocked.overlaps(a, i.len() as u32) {
+                break;
+            }
             insts.insert(a, i);
             let next = i.next_ip32();
             let mut leader = |t: u32| {
@@ -637,7 +664,7 @@ pub fn discover_snippet(code: &[u8], va: u32) -> Function {
                     work.push(t);
                 }
             };
-            let term = match classify(&img, &i) {
+            let term = match classify(img, &i) {
                 Flow::Next | Flow::Call(_) if next == end => Some(Terminator::Exit),
                 Flow::Next | Flow::Call(_) => None,
                 Flow::Jump(t) if t == end => Some(Terminator::Exit),
@@ -654,6 +681,18 @@ pub fn discover_snippet(code: &[u8], va: u32) -> Function {
                     })
                 }
                 Flow::Jump(_) | Flow::Cond(_) | Flow::Halt => Some(Terminator::Halt),
+                Flow::Switch(t) if t.targets.iter().all(|&x| in_range(x)) => {
+                    for &x in &t.targets {
+                        leader(x);
+                    }
+                    for r in t.ranges {
+                        tables.insert(r);
+                    }
+                    Some(Terminator::Switch {
+                        table: t.table,
+                        targets: t.targets,
+                    })
+                }
                 Flow::Switch(_) | Flow::Indirect => Some(Terminator::IndirectJump),
                 Flow::Ret(pop) => Some(Terminator::Ret { pop }),
             };
@@ -692,5 +731,5 @@ pub fn discover_snippet(code: &[u8], va: u32) -> Function {
         }
         blocks.insert(l, b);
     }
-    Function { start: va, blocks }
+    (Function { start: va, blocks }, tables)
 }

@@ -2,17 +2,23 @@
 //!
 //! Each function becomes `void NAME(GuestContext *ctx)` (NAME is
 //! `f_%08x` of its start unless given). The entry block is emitted first,
-//! the others in address order; each block is a label `L_%08x:` (emitted
-//! only when some `goto` targets it). Flag outputs are assigned only for
-//! flags live after the instruction. Unsupported instructions become
-//! `uc2_unimpl(ctx, addr, "<Mnemonic>");` and are counted in
-//! [`LiftCtx::unimpl`]; the lifter never panics on guest code.
+//! the others in address order; each block is a label `L_%08x:;` (emitted
+//! only when some `goto` targets it; the `;` lets a declaration follow).
+//! Every block ends in a `goto`, a `return`, or falls into the next emitted
+//! block, so control never runs off the end of the function. Flag outputs
+//! are assigned only for flags live after the instruction. Unsupported
+//! instructions become `uc2_unimpl(ctx, addr, "<Mnemonic>");` and are
+//! counted in [`LiftCtx::unimpl`]; the lifter never panics on guest code.
 //!
-//! Supported so far: `nop`, the integer instructions (see [`int`]), and the
-//! `Fallthrough`/`Jump`/`Exit` terminators. Other terminators lower to
-//! `uc2_unimpl` + `return;`.
+//! Supported: `nop`, the integer instructions (see [`int`]), and control
+//! flow (calls and every terminator, see [`control`]).
+//!
+//! Callees are named `f_%08x`; [`prototypes`] lists the declarations a
+//! function's C needs besides `guest.h` (Task 16 puts the union of them at
+//! the top of each shard).
 
 pub mod cond;
+mod control;
 mod flags;
 mod int;
 mod int_alu;
@@ -21,7 +27,7 @@ mod int_muldiv;
 mod int_shift;
 mod operand;
 
-use crate::discover::{Block, Function, Program, Terminator, discover_snippet};
+use crate::discover::{Block, Function, Program, discover_snippet};
 use crate::liveness::{self, Flags};
 use crate::profile::Profile;
 use iced_x86::{FlowControl, Instruction, Mnemonic};
@@ -30,15 +36,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
+pub use control::{kernel_slots_from_xbe, prototypes};
+
 /// Lifting configuration and statistics shared across functions.
 #[derive(Debug, Default)]
 pub struct LiftCtx<'a> {
     /// The kernel import thunk table (calls through it become kernel calls).
     pub kernel_thunk: Range<u32>,
+    /// Kernel import slots: slot address → kernel ordinal (see
+    /// [`kernel_slots_from_xbe`]).
+    pub kernel_slots: BTreeMap<u32, u32>,
     pub profile: Option<&'a Profile>,
     /// Check popped return addresses against the expected ones.
     pub check_ret: bool,
-    /// Unsupported instructions emitted as `uc2_unimpl`, by mnemonic.
+    /// Unsupported instructions emitted as `uc2_unimpl`, by mnemonic, plus
+    /// "call to unknown function" (direct calls and tail calls to targets
+    /// that are not functions of the program), "kernel slot" and "halt".
     pub unimpl: RefCell<BTreeMap<String, u64>>,
 }
 
@@ -53,12 +66,11 @@ pub enum LiftError {
 /// C text of `void f_%08x(GuestContext *ctx)` for `f`. Status flags are live
 /// at function exits iff the profile marks the function `flags_live_out`.
 pub fn lift_function(p: &Program, f: &Function, cx: &LiftCtx) -> Result<String, LiftError> {
-    let _ = p; // Call targets (later tasks).
     let live_out = cx
         .profile
         .and_then(|pr| pr.functions.get(&f.start))
         .is_some_and(|fi| fi.flags_live_out);
-    emit_function(f, &format!("f_{:08x}", f.start), live_out, cx)
+    emit_function(f, &format!("f_{:08x}", f.start), live_out, Some(p), cx)
 }
 
 /// [`lift_snippet_named`] with the name `f_%08x` of `va` and a fresh context.
@@ -68,7 +80,8 @@ pub fn lift_snippet(code: &[u8], va: u32) -> Result<String, LiftError> {
 
 /// Lifts a self-contained snippet (see [`discover_snippet`]) as
 /// `void NAME(GuestContext *ctx)`. Reaching `va + code.len()` returns; all
-/// flags are live there. The name lets several snippets at the same `va`
+/// flags are live there. Direct calls go through `uc2_call_indirect` (a
+/// snippet has no program). The name lets several snippets at the same `va`
 /// (difftest cases) share one C file.
 pub fn lift_snippet_named(
     code: &[u8],
@@ -76,13 +89,14 @@ pub fn lift_snippet_named(
     name: &str,
     cx: &LiftCtx,
 ) -> Result<String, LiftError> {
-    emit_function(&discover_snippet(code, va), name, true, cx)
+    emit_function(&discover_snippet(code, va), name, true, None, cx)
 }
 
 fn emit_function(
     f: &Function,
     name: &str,
     live_out: bool,
+    p: Option<&Program>,
     cx: &LiftCtx,
 ) -> Result<String, LiftError> {
     let entry = f
@@ -99,62 +113,22 @@ fn emit_function(
     for (k, b) in order.iter().enumerate() {
         let mut s = String::new();
         for i in &b.insts {
-            if !is_branch(i) {
-                lift_inst(&mut s, i, live.live_after(i.ip() as u32), cx);
+            if is_branch(i) {
+                // Lowered by the terminator below.
+                let _ = writeln!(s, "  /* {:08x}: {i} */", i.ip32());
+            } else {
+                lift_inst(&mut s, i, live.live_after(i.ip32()), p, cx);
             }
         }
         let next = order.get(k + 1).map(|n| n.start);
-        let mut goto = |to: u32, s: &mut String| -> Result<(), LiftError> {
-            if !f.blocks.contains_key(&to) {
-                return Err(LiftError::MissingBlock { from: b.start, to });
-            }
-            if next != Some(to) {
-                targets.insert(to);
-                let _ = writeln!(s, "  goto L_{to:08x};");
-            }
-            Ok(())
-        };
-        match &b.term {
-            Terminator::Fallthrough(t) | Terminator::Jump(t) => goto(*t, &mut s)?,
-            Terminator::Exit => s.push_str("  return;\n"),
-            Terminator::Halt => {
-                match b.insts.last() {
-                    // A halting instruction (hlt, int3, ud2) already emitted
-                    // its own uc2_unimpl.
-                    Some(i) if !is_branch(i) && halts(i) => {}
-                    // A branch out of a snippet.
-                    Some(i) if is_branch(i) => unimpl_inst(&mut s, i, cx),
-                    // Decoding stopped here.
-                    last => {
-                        let at = last.map_or(b.start, |i| i.next_ip32());
-                        unimpl(&mut s, at, "Halt", cx);
-                    }
-                }
-                s.push_str("  return;\n");
-            }
-            Terminator::Branch { .. }
-            | Terminator::Switch { .. }
-            | Terminator::Ret { .. }
-            | Terminator::TailCall(_)
-            | Terminator::IndirectJump => {
-                match b.insts.last() {
-                    Some(i) if is_branch(i) => unimpl_inst(&mut s, i, cx),
-                    // A tail call by falling into another function.
-                    last => {
-                        let at = last.map_or(b.start, |i| i.next_ip32());
-                        unimpl(&mut s, at, "TailCall", cx);
-                    }
-                }
-                s.push_str("  return;\n");
-            }
-        }
+        control::terminator(&mut s, f, b, p, next, &mut targets, cx)?;
         bodies.push(s);
     }
 
     let mut out = format!("void {name}(GuestContext *ctx) {{\n  (void)ctx;\n");
     for (b, body) in order.iter().zip(&bodies) {
         if targets.contains(&b.start) {
-            let _ = writeln!(out, "L_{:08x}:", b.start);
+            let _ = writeln!(out, "L_{:08x}:;", b.start);
         }
         out.push_str(body);
     }
@@ -192,8 +166,14 @@ fn unimpl_inst(out: &mut String, i: &Instruction, cx: &LiftCtx) {
 }
 
 /// Appends the C for one non-branch instruction.
-fn lift_inst(out: &mut String, i: &Instruction, live: Flags, cx: &LiftCtx) {
-    let _ = writeln!(out, "  /* {:08x}: {i} */", i.ip() as u32);
+fn lift_inst(out: &mut String, i: &Instruction, live: Flags, p: Option<&Program>, cx: &LiftCtx) {
+    let _ = writeln!(out, "  /* {:08x}: {i} */", i.ip32());
+    if i.mnemonic() == Mnemonic::Call {
+        if !control::call(out, i, p, cx) {
+            unimpl_inst(out, i, cx);
+        }
+        return;
+    }
     let body = match i.mnemonic() {
         Mnemonic::Nop => Some(String::new()),
         _ => int::lift(i, live),

@@ -260,7 +260,41 @@ pub fn assign(live: Flags, templates: &[Template], indent: &str) -> String {
         .collect()
 }
 
+/// True if a live template's expression mentions the variable `var` (not
+/// as part of another identifier or a member access).
+pub fn uses(live: Flags, templates: &[Template], var: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    templates
+        .iter()
+        .filter(|(f, _)| live.contains(*f))
+        .any(|(_, e)| {
+            e.match_indices(var).any(|(k, _)| {
+                let before = &e[..k];
+                !before.ends_with(ident)
+                    && !before.ends_with("->")
+                    && !before.ends_with('.')
+                    && !e[k + var.len()..].starts_with(ident)
+            })
+        })
+}
+
 /// True if any template's flag is in `live`.
 pub fn any_live(live: Flags, templates: &[Template]) -> bool {
     templates.iter().any(|(f, _)| live.contains(*f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_matches_whole_identifiers_of_live_flags() {
+        let t = sub(32);
+        assert!(!uses(Flags::CF, &t, "r"), "CF of sub is a < b: {t:?}");
+        assert!(uses(Flags::CF | Flags::ZF, &t, "r"));
+        assert!(uses(Flags::PF, &t, "r"), "uc2_parity(r)");
+        assert!(!uses(Flags::NONE, &t, "a"));
+        let only = vec![(Flags::ZF, "ctx->r[EAX] == 0".to_string())];
+        assert!(!uses(Flags::ZF, &only, "r"), "the r of ctx->r is not `r`");
+    }
 }
