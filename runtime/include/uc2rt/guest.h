@@ -411,9 +411,32 @@ static inline void uc2_x87_fxam(GuestContext *c) {
   }
   uc2_x87_set_cc(c, w);
 }
+/* uc2_x87_need for instructions that report C2 (fsin fcos fprem fprem1):
+ * a stack underflow also clears C2 (C0 and C3 are unchanged). */
+static inline uint32_t uc2_x87_need_c2(GuestContext *c, uint32_t d, uint32_t a, uint32_t b) {
+  if (__builtin_expect(uc2_x87_need(c, d, a, b), 1)) return 1;
+  c->fsw = (uint16_t)(c->fsw & ~UC2_FSW_C2);
+  return 0;
+}
+/* Instructions that replace ST(0) and push a second result (fsincos fptan
+ * fxtract): 1 if they may run. On a stack underflow (ST(0) empty) or
+ * overflow (the push target ST(7) non-empty) nothing is computed: ST(0)
+ * and the pushed register both receive the indefinite, IE and SF are set,
+ * C1 = 1 for overflow, 0 for underflow; C2 is cleared when `c2` (fsincos,
+ * fptan report it, fxtract leaves it). */
+static inline uint32_t uc2_x87_two_results(GuestContext *c, uint32_t c2) {
+  uint32_t under = !uc2_x87_full(c, 0), over = uc2_x87_full(c, 7);
+  if (__builtin_expect(!(under | over), 1)) return 1;
+  uc2_x87_put(c, 0, uc2_x87_indefinite());
+  c->ftop = (c->ftop - 1u) & 7u;
+  uc2_x87_put(c, 0, uc2_x87_indefinite());
+  uc2_x87_stack_fault(c, !under);
+  if (c2) c->fsw = (uint16_t)(c->fsw & ~UC2_FSW_C2);
+  return 0;
+}
 /* fsin/fcos: when the operand is out of range (C2 = 1) ST(0) is unchanged. */
 static inline void uc2_x87_fsin(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  if (!uc2_x87_need_c2(c, 0, 0, 0)) return;
   long double r;
   uint16_t w;
   __asm__ volatile("fsin\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)));
@@ -421,7 +444,7 @@ static inline void uc2_x87_fsin(GuestContext *c) {
   uc2_x87_set_cc_bits(c, w, UC2_FSW_C1 | UC2_FSW_C2);
 }
 static inline void uc2_x87_fcos(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  if (!uc2_x87_need_c2(c, 0, 0, 0)) return;
   long double r;
   uint16_t w;
   __asm__ volatile("fcos\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)));
@@ -431,7 +454,7 @@ static inline void uc2_x87_fcos(GuestContext *c) {
 /* fsincos/fptan push only when the operand is in range; when it is not the
  * asm duplicates ST(0) so it always leaves two values. */
 static inline void uc2_x87_fsincos(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  if (!uc2_x87_two_results(c, 1)) return;
   long double cs, sn;
   uint16_t w;
   __asm__ volatile("fsincos\n\tfnstsw %%ax\n\ttestb $4, %%ah\n\tjz 1f\n\tfld %%st(0)\n1:"
@@ -443,7 +466,7 @@ static inline void uc2_x87_fsincos(GuestContext *c) {
   uc2_x87_set_cc_bits(c, w, UC2_FSW_C1 | UC2_FSW_C2);
 }
 static inline void uc2_x87_fptan(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  if (!uc2_x87_two_results(c, 1)) return;
   long double one, t;
   uint16_t w;
   __asm__ volatile("fptan\n\tfnstsw %%ax\n\ttestb $4, %%ah\n\tjz 1f\n\tfld %%st(0)\n1:"
@@ -471,14 +494,14 @@ static inline void uc2_x87_fprem_cc(GuestContext *c, long double r, uint16_t w) 
   uc2_x87_set_cc_bits(c, w, mask);
 }
 static inline void uc2_x87_fprem(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 1)) return;
+  if (!uc2_x87_need_c2(c, 0, 0, 1)) return;
   long double r;
   uint16_t w;
   __asm__ volatile("fprem\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)), "u"(UC2_ST(c, 1)));
   uc2_x87_fprem_cc(c, r, w);
 }
 static inline void uc2_x87_fprem1(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 1)) return;
+  if (!uc2_x87_need_c2(c, 0, 0, 1)) return;
   long double r;
   uint16_t w;
   __asm__ volatile("fprem1\n\tfnstsw %1" : "=t"(r), "=a"(w) : "0"(UC2_ST(c, 0)), "u"(UC2_ST(c, 1)));
@@ -486,7 +509,7 @@ static inline void uc2_x87_fprem1(GuestContext *c) {
 }
 /* fxtract: ST(0) := exponent, then push the significand. */
 static inline void uc2_x87_fxtract(GuestContext *c) {
-  if (!uc2_x87_need(c, 0, 0, 0)) return;
+  if (!uc2_x87_two_results(c, 0)) return;
   long double sig, ex;
   __asm__ volatile("fxtract" : "=t"(sig), "=u"(ex) : "0"(UC2_ST(c, 0)));
   UC2_ST(c, 0) = ex;

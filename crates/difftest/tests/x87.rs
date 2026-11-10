@@ -791,6 +791,56 @@ fn stack_overflow_and_underflow_match() {
         case("fsqrt on an empty stack", d(), |c| c.fsqrt()),
         case("fchs on an empty stack", d(), |c| c.fchs()),
     ];
+    // Two-result instructions: on underflow (ST(0) empty) and on overflow
+    // (the push target non-empty) both results are the indefinite, nothing
+    // is computed, and the push still happens.
+    type Ins = fn(&mut CodeAssembler) -> Result<(), IcedError>;
+    let two: [(&str, Ins); 3] = [
+        ("fsincos", |c| c.fsincos()),
+        ("fptan", |c| c.fptan()),
+        ("fxtract", |c| c.fxtract()),
+    ];
+    for (n, op) in two {
+        for cc in [0u16, 0x4700] {
+            let mut e = case(&format!("{n} on an empty stack (C={cc:#x})"), d(), op);
+            e.init.set_fsw(cc);
+            cases.push(e);
+            let mut f = case(&format!("{n} on a full stack (C={cc:#x})"), d(), |c| {
+                push_n(c, 7)?;
+                c.fld(tword_ptr(ebx + A))?;
+                op(c)
+            });
+            f.init.set_fsw(cc);
+            cases.push(f);
+        }
+        cases.push(case(&format!("{n} with 7 deep (fits)"), d(), |c| {
+            push_n(c, 6)?;
+            c.fld(tword_ptr(ebx + A))?;
+            op(c)
+        }));
+    }
+    // One-result host instructions on an empty stack clear C2.
+    let one: [(&str, Ins); 4] = [
+        ("fsin", |c| c.fsin()),
+        ("fcos", |c| c.fcos()),
+        ("fprem", |c| c.fprem()),
+        ("fprem1", |c| c.fprem1()),
+    ];
+    for (n, op) in one {
+        for cc in [0x0400u16, 0x4700] {
+            let mut e = case(&format!("{n} on an empty stack (C={cc:#x})"), d(), op);
+            e.init.set_fsw(cc);
+            cases.push(e);
+        }
+    }
+    for (n, op) in [("fprem", one[2].1), ("fprem1", one[3].1)] {
+        let mut e = case(&format!("{n} with ST(1) empty (C=0x4700)"), d(), |c| {
+            c.fld(tword_ptr(ebx + A))?;
+            op(c)
+        });
+        e.init.set_fsw(0x4700);
+        cases.push(e);
+    }
     cases = cases.into_iter().map(with_c1).collect();
     check("stack faults", &cases);
 }
