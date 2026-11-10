@@ -1,0 +1,48 @@
+use std::path::Path;
+use std::time::Instant;
+use xrecomp::discover::{Terminator, discover};
+use xrecomp::image::XbeImage;
+use xrecomp::profile::{Profile, profiles_dir};
+
+#[test]
+fn real_discover() {
+    let Ok(iso) = std::env::var("UC2_ISO") else {
+        eprintln!("UC2_ISO not set; skipping real discover test");
+        return;
+    };
+    let fs = xdvdfs::open(Path::new(&iso)).unwrap();
+    let x = xbe::Xbe::parse(fs.read("default.xbe").unwrap()).unwrap();
+    let profile = Profile::load_for("1f6e3417b6a912b5d3503593fd54d9b7a92c4bd0", &profiles_dir())
+        .unwrap()
+        .unwrap();
+    let img = XbeImage::new(&x, &profile);
+    let t = Instant::now();
+    let p = discover(&img, &profile.extra_entries, &[]);
+    let elapsed = t.elapsed();
+    let blocks: usize = p.functions.values().map(|f| f.blocks.len()).sum();
+    let insts: usize = p
+        .functions
+        .values()
+        .flat_map(|f| f.blocks.values())
+        .map(|b| b.insts.len())
+        .sum();
+    let switches = p
+        .functions
+        .values()
+        .flat_map(|f| f.blocks.values())
+        .filter(|b| matches!(b.term, Terminator::Switch { .. }))
+        .count();
+    eprintln!(
+        "functions={} blocks={blocks} instructions={insts} rejected_seeds={} bad_decodes={} switches={switches} time={elapsed:?}",
+        p.functions.len(),
+        p.rejected_seeds,
+        p.bad_decodes.len()
+    );
+    assert!(p.functions.len() > 10_000);
+    assert!(p.functions.contains_key(&0x26867f));
+    assert!(
+        p.bad_decodes.is_empty(),
+        "bad decodes: {:x?}",
+        p.bad_decodes
+    );
+}

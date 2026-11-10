@@ -1,0 +1,465 @@
+//! Function and basic-block discovery over 32-bit x86 guest code.
+//!
+//! Phase 1 computes the complete set of function entries to a fixed point:
+//! definite seeds (entry, extra entries, hints, and every direct call target
+//! reached from definite or accepted code) plus speculative seeds (vtable
+//! runs in data, code-pointing immediates) that survive trial decoding.
+//! Phase 2 builds every function's CFG against that final entry set. All
+//! sets are ordered, so the result does not depend on seed order.
+
+mod switch;
+
+use crate::image::Image;
+use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Terminator {
+    Fallthrough(u32),
+    Jump(u32),
+    Branch {
+        taken: u32,
+        not_taken: u32,
+    },
+    /// `jmp [reg*4 + table]`; `targets` is the whole table in index order
+    /// (duplicates kept). A bound check's default is the preceding `ja` edge.
+    Switch {
+        table: u32,
+        targets: Vec<u32>,
+    },
+    Ret {
+        pop: u16,
+    },
+    TailCall(u32),
+    IndirectJump,
+    Halt,
+    /// End of a lifted snippet; never produced by `discover`.
+    Exit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub start: u32,
+    pub insts: Vec<Instruction>,
+    pub term: Terminator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    pub start: u32,
+    pub blocks: BTreeMap<u32, Block>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Program {
+    pub functions: BTreeMap<u32, Function>,
+    /// Addresses in definite code that failed to decode, sorted.
+    pub bad_decodes: Vec<u32>,
+    /// Speculative seeds dropped because trial decoding failed.
+    pub rejected_seeds: usize,
+}
+
+/// Disjoint, merged address ranges (jump tables).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RangeSet(BTreeMap<u32, u32>);
+
+impl RangeSet {
+    fn insert(&mut self, r: Range<u32>) {
+        if r.is_empty() {
+            return;
+        }
+        let (mut s, mut e) = (r.start, r.end);
+        let hit: Vec<(u32, u32)> = self
+            .0
+            .range(..=e)
+            .rev()
+            .take_while(|&(_, &end)| end >= s)
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        for (k, v) in hit {
+            self.0.remove(&k);
+            s = s.min(k);
+            e = e.max(v);
+        }
+        self.0.insert(s, e);
+    }
+
+    fn overlaps(&self, a: u32, len: u32) -> bool {
+        self.0
+            .range(..a.saturating_add(len))
+            .next_back()
+            .is_some_and(|(_, &e)| e > a)
+    }
+}
+
+/// A recognised jump table.
+struct Table {
+    table: u32,
+    targets: Vec<u32>,
+    ranges: Vec<Range<u32>>,
+}
+
+/// What an instruction does to control flow.
+enum Flow {
+    /// Falls through (including indirect calls and other instructions).
+    Next,
+    /// Direct call; falls through.
+    Call(u32),
+    Jump(u32),
+    Cond(u32),
+    Switch(Table),
+    Indirect,
+    Ret(u16),
+    Halt,
+}
+
+/// Decodes one instruction at `va`; `None` for an invalid opcode or any
+/// byte outside a code range.
+fn decode(img: &dyn Image, va: u32) -> Option<Instruction> {
+    if !img.is_code(va) {
+        return None;
+    }
+    let bytes = (1..=15usize).rev().find_map(|n| img.read(va, n))?;
+    let i = Decoder::with_ip(32, bytes, va as u64, DecoderOptions::NONE).decode();
+    if i.is_invalid() {
+        return None;
+    }
+    let last = va.checked_add(i.len() as u32 - 1)?;
+    img.is_code(last).then_some(i)
+}
+
+fn classify(img: &dyn Image, i: &Instruction) -> Flow {
+    if i.mnemonic() == Mnemonic::Hlt {
+        return Flow::Halt;
+    }
+    let near = i.op0_kind() == OpKind::NearBranch32;
+    match i.flow_control() {
+        FlowControl::Next | FlowControl::IndirectCall | FlowControl::XbeginXabortXend => Flow::Next,
+        FlowControl::Call if near => Flow::Call(i.near_branch32()),
+        FlowControl::Call => Flow::Next,
+        FlowControl::UnconditionalBranch if near => Flow::Jump(i.near_branch32()),
+        FlowControl::UnconditionalBranch => Flow::Indirect,
+        FlowControl::ConditionalBranch => Flow::Cond(i.near_branch_target() as u32),
+        FlowControl::IndirectBranch => match switch::analyze(img, i) {
+            Some(t) => Flow::Switch(t),
+            None => Flow::Indirect,
+        },
+        FlowControl::Return => Flow::Ret(if i.op_count() > 0 { i.immediate16() } else { 0 }),
+        FlowControl::Interrupt if i.mnemonic() == Mnemonic::Int3 => Flow::Halt,
+        FlowControl::Interrupt => Flow::Next,
+        FlowControl::Exception => Flow::Halt,
+    }
+}
+
+/// `push imm32`, `mov r32, imm32` and `mov [mem], imm32` immediates.
+fn imm32_operand(i: &Instruction) -> Option<u32> {
+    matches!(
+        i.code(),
+        Code::Pushd_imm32 | Code::Mov_r32_imm32 | Code::Mov_rm32_imm32
+    )
+    .then(|| i.immediate32())
+}
+
+/// Phase-1 exploration results: instruction starts (with lengths), direct
+/// call targets, code-pointing immediates and jump-table ranges.
+#[derive(Default)]
+struct Found {
+    insts: HashMap<u32, u8>,
+    calls: BTreeSet<u32>,
+    imms: BTreeSet<u32>,
+    tables: Vec<Range<u32>>,
+}
+
+struct Ctx<'a> {
+    img: &'a dyn Image,
+    thunk: Range<u32>,
+}
+
+impl Ctx<'_> {
+    fn is_code_ptr(&self, v: u32) -> bool {
+        self.img.is_code(v) && !self.thunk.contains(&v)
+    }
+
+    /// Decodes everything reachable from `roots` (through calls as well as
+    /// jumps), stopping at `known` instructions and `blocked` table bytes.
+    /// In `trial` mode returns `false` at the first decode failure or table
+    /// hit; otherwise such paths simply end.
+    fn explore(
+        &self,
+        roots: impl IntoIterator<Item = u32>,
+        known: &HashMap<u32, u8>,
+        blocked: &RangeSet,
+        trial: bool,
+        out: &mut Found,
+    ) -> bool {
+        let mut work: Vec<u32> = roots.into_iter().collect();
+        while let Some(mut a) = work.pop() {
+            loop {
+                if known.contains_key(&a) || out.insts.contains_key(&a) {
+                    break;
+                }
+                let i = match decode(self.img, a) {
+                    Some(i) if !blocked.overlaps(a, i.len() as u32) => i,
+                    _ if trial => return false,
+                    _ => break,
+                };
+                out.insts.insert(a, i.len() as u8);
+                if let Some(v) = imm32_operand(&i).filter(|&v| self.is_code_ptr(v)) {
+                    out.imms.insert(v);
+                }
+                match classify(self.img, &i) {
+                    Flow::Next => {}
+                    Flow::Call(t) => {
+                        out.calls.insert(t);
+                        work.push(t);
+                    }
+                    Flow::Cond(t) => work.push(t),
+                    Flow::Jump(t) => {
+                        work.push(t);
+                        break;
+                    }
+                    Flow::Switch(t) => {
+                        work.extend(&t.targets);
+                        out.tables.extend(t.ranges);
+                        break;
+                    }
+                    Flow::Indirect | Flow::Ret(_) | Flow::Halt => break,
+                }
+                a = i.next_ip32();
+            }
+        }
+        true
+    }
+
+    /// Every code pointer in data that sits in a run of at least two.
+    fn vtable_ptrs(&self) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        for r in self.img.data_ranges() {
+            let Some(bytes) = self.img.read(r.start, (r.end - r.start) as usize) else {
+                continue;
+            };
+            let mut run = Vec::new();
+            for &w in bytes.as_chunks::<4>().0 {
+                let v = u32::from_le_bytes(w);
+                if self.is_code_ptr(v) {
+                    run.push(v);
+                    continue;
+                }
+                if run.len() >= 2 {
+                    out.extend(&run);
+                }
+                run.clear();
+            }
+            if run.len() >= 2 {
+                out.extend(&run);
+            }
+        }
+        out
+    }
+
+    /// Phase 1: the final set of function entries, jump-table ranges and
+    /// rejected-seed count. Tables found by one pass are blocked from the
+    /// start of the next, until a pass finds no new table; the final pass
+    /// thus checks every seed against the same table set, whatever the
+    /// order in which seeds were tried.
+    fn entries(&self, definite: &BTreeSet<u32>) -> (BTreeSet<u32>, RangeSet, usize) {
+        let vtables = self.vtable_ptrs();
+        let mut blocked = RangeSet::default();
+        loop {
+            let (entries, tables, rejected) = self.closure(definite, &vtables, &blocked);
+            if tables == blocked {
+                return (entries, tables, rejected);
+            }
+            blocked = tables;
+        }
+    }
+
+    /// One phase-1 pass with `blocked` table bytes never decoded.
+    fn closure(
+        &self,
+        definite: &BTreeSet<u32>,
+        vtables: &BTreeSet<u32>,
+        blocked: &RangeSet,
+    ) -> (BTreeSet<u32>, RangeSet, usize) {
+        let mut found = Found::default();
+        self.explore(
+            definite.iter().copied(),
+            &HashMap::new(),
+            blocked,
+            false,
+            &mut found,
+        );
+        let mut entries: BTreeSet<u32> = definite.iter().copied().chain(found.calls).collect();
+        let mut good = found.insts;
+        let mut tables = blocked.clone();
+        for r in found.tables {
+            tables.insert(r);
+        }
+        let mut pending = vtables.clone();
+        pending.extend(found.imms);
+        let mut rejected = BTreeSet::new();
+        while let Some(s) = pending.pop_first() {
+            if entries.contains(&s) || rejected.contains(&s) {
+                continue;
+            }
+            if tables.overlaps(s, 1) {
+                rejected.insert(s);
+                continue;
+            }
+            if good.contains_key(&s) {
+                entries.insert(s);
+                continue;
+            }
+            let mut t = Found::default();
+            if !self.explore([s], &good, &tables, true, &mut t) {
+                rejected.insert(s);
+                continue;
+            }
+            entries.insert(s);
+            entries.extend(t.calls);
+            good.extend(t.insts);
+            for r in t.tables {
+                tables.insert(r);
+            }
+            pending.extend(t.imms);
+        }
+        (entries, tables, rejected.len())
+    }
+
+    /// Phase 2: the CFG of the function at `s`.
+    fn function(
+        &self,
+        s: u32,
+        entries: &BTreeSet<u32>,
+        tables: &RangeSet,
+        bad: &mut BTreeSet<u32>,
+    ) -> Function {
+        let other_entry = |a: u32| a != s && entries.contains(&a);
+        let mut insts: HashMap<u32, Instruction> = HashMap::new();
+        let mut ends: HashMap<u32, Terminator> = HashMap::new();
+        let mut leaders = BTreeSet::from([s]);
+        let mut work = vec![s];
+        while let Some(start) = work.pop() {
+            let mut a = start;
+            loop {
+                if insts.contains_key(&a) {
+                    leaders.insert(a);
+                    break;
+                }
+                let first = a == start;
+                // Falling into table bytes ends the path silently (e.g. after
+                // a non-returning call); jumping into them is an error.
+                if tables.overlaps(a, 1) {
+                    if first {
+                        bad.insert(a);
+                    }
+                    break;
+                }
+                let Some(i) = decode(self.img, a) else {
+                    bad.insert(a);
+                    break;
+                };
+                if tables.overlaps(a, i.len() as u32) {
+                    break;
+                }
+                insts.insert(a, i);
+                let next = i.next_ip32();
+                let mut leader = |t: u32| {
+                    if leaders.insert(t) {
+                        work.push(t);
+                    }
+                };
+                let term = match classify(self.img, &i) {
+                    Flow::Next | Flow::Call(_) => None,
+                    Flow::Jump(t) if other_entry(t) => Some(Terminator::TailCall(t)),
+                    Flow::Jump(t) => {
+                        leader(t);
+                        Some(Terminator::Jump(t))
+                    }
+                    Flow::Cond(t) => {
+                        leader(t);
+                        leader(next);
+                        Some(Terminator::Branch {
+                            taken: t,
+                            not_taken: next,
+                        })
+                    }
+                    Flow::Switch(t) => {
+                        for &x in &t.targets {
+                            leader(x);
+                        }
+                        Some(Terminator::Switch {
+                            table: t.table,
+                            targets: t.targets,
+                        })
+                    }
+                    Flow::Indirect => Some(Terminator::IndirectJump),
+                    Flow::Ret(pop) => Some(Terminator::Ret { pop }),
+                    Flow::Halt => Some(Terminator::Halt),
+                };
+                if let Some(t) = term {
+                    ends.insert(a, t);
+                    break;
+                }
+                if other_entry(next) {
+                    break;
+                }
+                a = next;
+            }
+        }
+
+        let mut blocks = BTreeMap::new();
+        for &l in &leaders {
+            let mut b = Block {
+                start: l,
+                insts: Vec::new(),
+                term: Terminator::Halt,
+            };
+            let mut a = l;
+            while let Some(i) = insts.get(&a) {
+                b.insts.push(*i);
+                if let Some(t) = ends.get(&a) {
+                    b.term = t.clone();
+                    break;
+                }
+                let n = i.next_ip32();
+                if other_entry(n) {
+                    b.term = Terminator::TailCall(n);
+                    break;
+                }
+                if leaders.contains(&n) {
+                    b.term = Terminator::Fallthrough(n);
+                    break;
+                }
+                a = n;
+            }
+            blocks.insert(l, b);
+        }
+        Function { start: s, blocks }
+    }
+}
+
+/// Finds every function and basic block reachable from the image entry,
+/// `extra_entries`, `hints`, and accepted speculative seeds.
+pub fn discover(img: &dyn Image, extra_entries: &[u32], hints: &[u32]) -> Program {
+    let cx = Ctx {
+        img,
+        thunk: img.kernel_thunk(),
+    };
+    let definite: BTreeSet<u32> = std::iter::once(img.entry())
+        .chain(extra_entries.iter().copied())
+        .chain(hints.iter().copied())
+        .collect();
+    let (entries, tables, rejected_seeds) = cx.entries(&definite);
+    let mut bad = BTreeSet::new();
+    let functions = entries
+        .iter()
+        .map(|&s| (s, cx.function(s, &entries, &tables, &mut bad)))
+        .collect();
+    Program {
+        functions,
+        bad_decodes: bad.into_iter().collect(),
+        rejected_seeds,
+    }
+}

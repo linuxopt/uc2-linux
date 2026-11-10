@@ -1,0 +1,214 @@
+//! Jump-table recognition for `jmp dword ptr [reg*4 + table]`.
+//!
+//! The bound is found by decoding backwards from the `jmp`: instructions are
+//! tried at each byte offset before an address and accepted only if they end
+//! exactly there. This depends only on the bytes, so the same `jmp` always
+//! yields the same table regardless of discovery order. MSVC schedules
+//! unrelated instructions (e.g. spills) between `cmp`, `ja`, `movzx` and the
+//! `jmp`; up to [`MAX_SKIP`] such instructions are skipped when they cannot
+//! affect the pattern.
+
+use super::{Table, decode};
+use crate::image::Image;
+use iced_x86::{
+    Code, FlowControl, Instruction, InstructionInfoFactory, MemorySize, OpAccess, OpKind, Register,
+    RflagsBits,
+};
+use std::collections::HashMap;
+
+/// Largest case count accepted from a bound check, and the cap when no
+/// bound is found.
+const MAX_CASES: u32 = 1024;
+/// Unrelated instructions skipped between two parts of the pattern.
+const MAX_SKIP: u32 = 32;
+
+/// Instructions that end exactly at `end`, shortest first.
+fn ending_at(img: &dyn Image, end: u32) -> impl Iterator<Item = Instruction> + '_ {
+    (1..=15u32).filter_map(move |k| {
+        let i = decode(img, end.checked_sub(k)?)?;
+        (i.len() as u32 == k).then_some(i)
+    })
+}
+
+enum Step<T> {
+    Found(T),
+    /// Neutral: keep searching before this instruction.
+    Skip,
+    Stop,
+}
+
+/// Depth-first search backwards from `end` for an instruction `step`
+/// accepts, through at most `skips` neutral instructions. An address is
+/// expanded again only with a larger remaining budget, which bounds the work
+/// on ambiguous byte sequences.
+fn find_before<T>(
+    img: &dyn Image,
+    end: u32,
+    skips: u32,
+    step: &mut impl FnMut(&Instruction) -> Step<T>,
+) -> Option<T> {
+    fn go<T>(
+        img: &dyn Image,
+        end: u32,
+        skips: u32,
+        step: &mut impl FnMut(&Instruction) -> Step<T>,
+        seen: &mut HashMap<u32, u32>,
+    ) -> Option<T> {
+        if seen.get(&end).is_some_and(|&s| s >= skips) {
+            return None;
+        }
+        seen.insert(end, skips);
+        for i in ending_at(img, end) {
+            match step(&i) {
+                Step::Found(v) => return Some(v),
+                Step::Skip if skips > 0 => {
+                    if let Some(v) = go(img, i.ip32(), skips - 1, step, seen) {
+                        return Some(v);
+                    }
+                }
+                Step::Skip | Step::Stop => {}
+            }
+        }
+        None
+    }
+    go(img, end, skips, step, &mut HashMap::new())
+}
+
+struct Neutral(InstructionInfoFactory);
+
+impl Neutral {
+    /// Straight-line instruction that does not write `reg` (any part of it)
+    /// and, if `keep_flags`, does not modify the flags `ja` reads.
+    fn check(&mut self, i: &Instruction, reg: Register, keep_flags: bool) -> bool {
+        let ja_flags = RflagsBits::CF | RflagsBits::ZF;
+        if i.flow_control() != FlowControl::Next
+            || (keep_flags && i.rflags_modified() & ja_flags != 0)
+        {
+            return false;
+        }
+        !self.0.info(i).used_registers().iter().any(|u| {
+            u.register().full_register32() == reg
+                && !matches!(u.access(), OpAccess::Read | OpAccess::CondRead)
+        })
+    }
+}
+
+/// `cmp reg, imm` … `ja default` ending at `end` → `imm + 1` cases.
+fn cmp_ja_bound(img: &dyn Image, n: &mut Neutral, end: u32, reg: Register) -> Option<u32> {
+    let mut ja_step = |j: &Instruction| {
+        if matches!(j.code(), Code::Ja_rel8_32 | Code::Ja_rel32_32) {
+            let mut cmp_step = |c: &Instruction| {
+                let is_cmp = matches!(
+                    c.code(),
+                    Code::Cmp_rm32_imm8 | Code::Cmp_rm32_imm32 | Code::Cmp_EAX_imm32
+                ) && c.op0_kind() == OpKind::Register;
+                if is_cmp && c.op0_register() == reg {
+                    let imm = c.immediate(1) as u32;
+                    return match imm < MAX_CASES {
+                        true => Step::Found(imm + 1),
+                        false => Step::Stop,
+                    };
+                }
+                match n.check(c, reg, true) {
+                    true => Step::Skip,
+                    false => Step::Stop,
+                }
+            };
+            return match find_before(img, j.ip32(), MAX_SKIP, &mut cmp_step) {
+                Some(v) => Step::Found(v),
+                None => Step::Stop,
+            };
+        }
+        match n.check(j, reg, false) {
+            true => Step::Skip,
+            false => Step::Stop,
+        }
+    };
+    find_before(img, end, MAX_SKIP, &mut ja_step)
+}
+
+/// `movzx idx, byte ptr [reg + btable]` → `(btable, reg)`.
+fn movzx_byte_index(i: &Instruction, idx: Register) -> Option<(u32, Register)> {
+    if i.code() != Code::Movzx_r32_rm8
+        || i.op0_register() != idx
+        || i.op1_kind() != OpKind::Memory
+        || i.memory_size() != MemorySize::UInt8
+    {
+        return None;
+    }
+    let reg = match (i.memory_base(), i.memory_index(), i.memory_index_scale()) {
+        (b, Register::None, _) if b != Register::None => b,
+        (Register::None, x, 1) if x != Register::None => x,
+        _ => return None,
+    };
+    Some((i.memory_displacement32(), reg))
+}
+
+fn read_u32(img: &dyn Image, va: u32) -> Option<u32> {
+    Some(u32::from_le_bytes(img.read(va, 4)?.try_into().ok()?))
+}
+
+/// Byte-indexed bound: `(byte table, byte count, dword count)`.
+fn byte_bound(
+    img: &dyn Image,
+    n: &mut Neutral,
+    jmp: &Instruction,
+    idx: Register,
+) -> Option<(u32, u32, u32)> {
+    let movzx = find_before(img, jmp.ip32(), MAX_SKIP, &mut |m: &Instruction| {
+        if let Some(found) = movzx_byte_index(m, idx) {
+            return Step::Found((m.ip32(), found));
+        }
+        match n.check(m, idx, false) {
+            true => Step::Skip,
+            false => Step::Stop,
+        }
+    });
+    let (at, (btable, reg)) = movzx?;
+    let count = cmp_ja_bound(img, n, at, reg)?;
+    let bytes = img.read(btable, count as usize)?;
+    Some((btable, count, *bytes.iter().max()? as u32 + 1))
+}
+
+pub(super) fn analyze(img: &dyn Image, jmp: &Instruction) -> Option<Table> {
+    if jmp.code() != Code::Jmp_rm32
+        || jmp.op0_kind() != OpKind::Memory
+        || jmp.memory_base() != Register::None
+        || jmp.memory_index() == Register::None
+        || jmp.memory_index_scale() != 4
+    {
+        return None;
+    }
+    let idx = jmp.memory_index();
+    let table = jmp.memory_displacement32();
+    let mut n = Neutral(InstructionInfoFactory::new());
+    let mut ranges = Vec::new();
+
+    let count = match byte_bound(img, &mut n, jmp, idx) {
+        Some((btable, bytes, count)) => {
+            ranges.push(btable..btable + bytes);
+            Some(count)
+        }
+        None => cmp_ja_bound(img, &mut n, jmp.ip32(), idx),
+    };
+    let targets: Vec<u32> = match count {
+        Some(n) => (0..n)
+            .map(|k| read_u32(img, table.checked_add(4 * k)?))
+            .collect::<Option<_>>()?,
+        None => (0..MAX_CASES)
+            .map_while(|k| {
+                let v = read_u32(img, table.checked_add(4 * k)?)?;
+                img.is_code(v).then_some(v)
+            })
+            .collect(),
+    };
+    if targets.is_empty() {
+        return None;
+    }
+    ranges.push(table..table + 4 * targets.len() as u32);
+    Some(Table {
+        table,
+        targets,
+        ranges,
+    })
+}
