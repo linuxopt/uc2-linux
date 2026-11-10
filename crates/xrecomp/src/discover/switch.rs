@@ -8,7 +8,7 @@
 //! `jmp`; up to [`MAX_SKIP`] such instructions are skipped when they cannot
 //! affect the pattern.
 
-use super::{Table, decode};
+use super::{Table, ending_at};
 use crate::image::Image;
 use iced_x86::{
     Code, FlowControl, Instruction, InstructionInfoFactory, MemorySize, OpAccess, OpKind, Register,
@@ -21,14 +21,6 @@ use std::collections::HashMap;
 const MAX_CASES: u32 = 1024;
 /// Unrelated instructions skipped between two parts of the pattern.
 const MAX_SKIP: u32 = 32;
-
-/// Instructions that end exactly at `end`, shortest first.
-fn ending_at(img: &dyn Image, end: u32) -> impl Iterator<Item = Instruction> + '_ {
-    (1..=15u32).filter_map(move |k| {
-        let i = decode(img, end.checked_sub(k)?)?;
-        (i.len() as u32 == k).then_some(i)
-    })
-}
 
 enum Step<T> {
     Found(T),

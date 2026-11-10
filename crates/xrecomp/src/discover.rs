@@ -3,7 +3,9 @@
 //! Phase 1 computes the complete set of function entries to a fixed point:
 //! definite seeds (entry, extra entries, hints, and every direct call target
 //! reached from definite or accepted code) plus speculative seeds (vtable
-//! runs in data, code-pointing immediates) that survive trial decoding.
+//! runs in data, code-pointing immediates) that sit at a function-boundary
+//! position, not inside definite code, and survive trial decoding without
+//! an invalid or implausible instruction.
 //! Phase 2 builds every function's CFG against that final entry set. All
 //! sets are ordered, so the result does not depend on seed order.
 
@@ -129,6 +131,15 @@ fn decode(img: &dyn Image, va: u32) -> Option<Instruction> {
     img.is_code(last).then_some(i)
 }
 
+/// Instructions that end exactly at `end`, shortest first (decoding
+/// backwards: each candidate depends only on the bytes).
+fn ending_at(img: &dyn Image, end: u32) -> impl Iterator<Item = Instruction> + '_ {
+    (1..=15u32).filter_map(move |k| {
+        let i = decode(img, end.checked_sub(k)?)?;
+        (i.len() as u32 == k).then_some(i)
+    })
+}
+
 fn classify(img: &dyn Image, i: &Instruction) -> Flow {
     if i.mnemonic() == Mnemonic::Hlt {
         return Flow::Halt;
@@ -161,6 +172,79 @@ fn imm32_operand(i: &Instruction) -> Option<u32> {
     .then(|| i.immediate32())
 }
 
+/// Instructions compiled user code never contains; speculative code that
+/// decodes one is rejected (definite code is not filtered).
+fn implausible(i: &Instruction) -> bool {
+    use Mnemonic::*;
+    let far = matches!(
+        i.code(),
+        Code::Call_ptr1616
+            | Code::Call_ptr1632
+            | Code::Call_m1616
+            | Code::Call_m1632
+            | Code::Jmp_ptr1616
+            | Code::Jmp_ptr1632
+            | Code::Jmp_m1616
+            | Code::Jmp_m1632
+    );
+    let ctrl_reg = i.mnemonic() == Mov
+        && (0..i.op_count()).any(|k| {
+            i.op_kind(k) == OpKind::Register && {
+                let r = i.op_register(k);
+                r.is_cr() || r.is_dr()
+            }
+        });
+    let int_n = i.mnemonic() == Int && i.immediate8() != 3;
+    far || ctrl_reg
+        || int_n
+        || matches!(
+            i.mnemonic(),
+            In | Out
+                | Insb
+                | Insw
+                | Insd
+                | Outsb
+                | Outsw
+                | Outsd
+                | Hlt
+                | Cli
+                | Sti
+                | Iret
+                | Iretd
+                | Iretq
+                | Sgdt
+                | Sidt
+                | Lgdt
+                | Lidt
+                | Sldt
+                | Lldt
+                | Str
+                | Ltr
+                | Smsw
+                | Lmsw
+                | Rdmsr
+                | Wrmsr
+                | Invd
+                | Wbinvd
+                | Invlpg
+                | Daa
+                | Das
+                | Aaa
+                | Aas
+                | Aam
+                | Aad
+                | Bound
+                | Arpl
+                | Into
+                | Les
+                | Lds
+                | Lss
+                | Lfs
+                | Lgs
+                | Retf
+        )
+}
+
 /// Phase-1 exploration results: instruction starts (with lengths), direct
 /// call targets, code-pointing immediates and jump-table ranges.
 #[derive(Default)]
@@ -184,7 +268,9 @@ impl Ctx<'_> {
     /// Decodes everything reachable from `roots` (through calls as well as
     /// jumps), stopping at `known` instructions and `blocked` table bytes.
     /// In `trial` mode returns `false` at the first decode failure or table
-    /// hit; otherwise such paths simply end.
+    /// hit, or at an implausible instruction in the roots' own function
+    /// bodies (callees are definite code, which is never filtered);
+    /// otherwise such paths simply end.
     fn explore(
         &self,
         roots: impl IntoIterator<Item = u32>,
@@ -193,13 +279,18 @@ impl Ctx<'_> {
         trial: bool,
         out: &mut Found,
     ) -> bool {
-        let mut work: Vec<u32> = roots.into_iter().collect();
-        while let Some(mut a) = work.pop() {
+        // (address, reached without passing through a call). The roots' own
+        // bodies are explored before any callee, so a callee decoded first
+        // never hides own-body code from the implausible-instruction check.
+        let mut work: Vec<(u32, bool)> = roots.into_iter().map(|r| (r, true)).collect();
+        let mut callees: Vec<(u32, bool)> = Vec::new();
+        while let Some((mut a, own)) = work.pop().or_else(|| callees.pop()) {
             loop {
                 if known.contains_key(&a) || out.insts.contains_key(&a) {
                     break;
                 }
                 let i = match decode(self.img, a) {
+                    Some(i) if trial && own && implausible(&i) => return false,
                     Some(i) if !blocked.overlaps(a, i.len() as u32) => i,
                     _ if trial => return false,
                     _ => break,
@@ -212,15 +303,19 @@ impl Ctx<'_> {
                     Flow::Next => {}
                     Flow::Call(t) => {
                         out.calls.insert(t);
-                        work.push(t);
+                        if own {
+                            callees.push((t, false));
+                        } else {
+                            work.push((t, false));
+                        }
                     }
-                    Flow::Cond(t) => work.push(t),
+                    Flow::Cond(t) => work.push((t, own)),
                     Flow::Jump(t) => {
-                        work.push(t);
+                        work.push((t, own));
                         break;
                     }
                     Flow::Switch(t) => {
-                        work.extend(&t.targets);
+                        work.extend(t.targets.iter().map(|&x| (x, own)));
                         out.tables.extend(t.ranges);
                         break;
                     }
@@ -276,6 +371,12 @@ impl Ctx<'_> {
     }
 
     /// One phase-1 pass with `blocked` table bytes never decoded.
+    ///
+    /// A speculative seed is accepted only at a function-boundary position
+    /// (see [`Ctx::at_boundary`]), not strictly inside a definite
+    /// instruction, and if its trial decode is clean. Every test depends
+    /// only on the bytes, the definite code and the blocked tables, so the
+    /// accepted set does not depend on the order seeds are tried.
     fn closure(
         &self,
         definite: &BTreeSet<u32>,
@@ -291,11 +392,19 @@ impl Ctx<'_> {
             &mut found,
         );
         let mut entries: BTreeSet<u32> = definite.iter().copied().chain(found.calls).collect();
-        let mut good = found.insts;
+        let definite_insts = found.insts;
+        let mut good = definite_insts.clone();
         let mut tables = blocked.clone();
         for r in found.tables {
             tables.insert(r);
         }
+        let inside_definite = |s: u32| {
+            (1..15u32).any(|k| {
+                s.checked_sub(k)
+                    .and_then(|a| definite_insts.get(&a))
+                    .is_some_and(|&len| len as u32 > k)
+            })
+        };
         let mut pending = vtables.clone();
         pending.extend(found.imms);
         let mut rejected = BTreeSet::new();
@@ -303,7 +412,7 @@ impl Ctx<'_> {
             if entries.contains(&s) || rejected.contains(&s) {
                 continue;
             }
-            if tables.overlaps(s, 1) {
+            if tables.overlaps(s, 1) || inside_definite(s) || !self.at_boundary(s) {
                 rejected.insert(s);
                 continue;
             }
@@ -325,6 +434,36 @@ impl Ctx<'_> {
             pending.extend(t.imms);
         }
         (entries, tables, rejected.len())
+    }
+
+    /// The previous byte is 0xCC/0x90 padding, `s` starts a code range, or
+    /// an instruction ending exactly at `s` is a ret, jmp, ud2 or hlt (the
+    /// last instruction of a preceding function, found by decoding
+    /// backwards so it need not have been discovered).
+    fn at_boundary(&self, s: u32) -> bool {
+        let Some(prev) = s.checked_sub(1) else {
+            return true;
+        };
+        if !self.img.is_code(prev)
+            || self
+                .img
+                .read(prev, 1)
+                .is_some_and(|b| matches!(b[0], 0xCC | 0x90))
+        {
+            return true;
+        }
+        ending_at(self.img, s).any(|i| {
+            matches!(
+                i.code(),
+                Code::Retnd
+                    | Code::Retnd_imm16
+                    | Code::Jmp_rel8_32
+                    | Code::Jmp_rel32_32
+                    | Code::Jmp_rm32
+                    | Code::Ud2
+                    | Code::Hlt
+            )
+        })
     }
 
     /// Phase 2: the CFG of the function at `s`.

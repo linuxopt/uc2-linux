@@ -335,6 +335,7 @@ fn seed_inside_later_found_table_is_rejected() {
         }
         a.set_label(&mut def).unwrap();
         a.ret().unwrap();
+        a.int3().unwrap();
         a.set_label(&mut g).unwrap();
         a.call(f).unwrap();
         a.ret().unwrap();
@@ -681,4 +682,170 @@ fn discover_cli_with_profile() {
         String::from_utf8(out.stdout).unwrap(),
         "functions=3 blocks=3 instructions=4 rejected_seeds=0 bad_decodes=1\n"
     );
+}
+
+fn function_starts(p: &Program) -> Vec<u32> {
+    p.functions.keys().copied().collect()
+}
+
+#[test]
+fn integer_constant_mid_function_is_rejected() {
+    // entry: call F; mov eax, MID; ret.   F: mov ecx,5; MID: inc eax; ret
+    // MID is an instruction boundary inside definite code, but not at a
+    // function-boundary position (previous byte is 0x00 of the imm32).
+    let (code, l) = asm(|a, x| {
+        let mut f = a.create_label();
+        let mut mid = a.create_label();
+        a.call(f).unwrap();
+        a.mov(eax, x[1]).unwrap();
+        a.ret().unwrap();
+        a.set_label(&mut f).unwrap();
+        a.mov(ecx, 5u32).unwrap();
+        a.set_label(&mut mid).unwrap();
+        a.inc(eax).unwrap();
+        a.ret().unwrap();
+        vec![f, mid]
+    });
+    let p = discover(&img(code, vec![]), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 1);
+}
+
+#[test]
+fn seed_inside_definite_instruction_is_rejected() {
+    // A pushed pointer into the middle of a definite `mov ecx, imm32`
+    // (whose immediate bytes happen to decode) is rejected even though
+    // the byte before it is 0x90.
+    let (code, l) = asm(|a, x| {
+        let mut f = a.create_label();
+        a.push(x[0] + 2).unwrap();
+        a.ret().unwrap();
+        a.set_label(&mut f).unwrap();
+        a.mov(ecx, 0xC340_9090u32).unwrap(); // imm bytes: 90 90 40 c3
+        a.ret().unwrap();
+        vec![f]
+    });
+    let p = discover(&img(code, vec![]), &[l[0]], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 1);
+}
+
+#[test]
+fn padded_callback_accepted_unpadded_rejected() {
+    // entry: push CB; push NP; ret; int3 int3; CB: mov eax,1; ret; db 0; NP: ...
+    let (code, l) = asm(|a, x| {
+        let mut cb = a.create_label();
+        let mut np = a.create_label();
+        a.push(x[0]).unwrap();
+        a.push(x[1]).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut cb).unwrap();
+        a.mov(eax, 1u32).unwrap();
+        a.ret().unwrap();
+        a.db(&[0x00]).unwrap();
+        a.set_label(&mut np).unwrap();
+        a.mov(eax, 2u32).unwrap();
+        a.ret().unwrap();
+        vec![cb, np]
+    });
+    let p = discover(&img(code, vec![]), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 1);
+}
+
+#[test]
+fn implausible_instruction_rejects_seed() {
+    // entry: push CB; ret; int3; CB: in al, dx; ret
+    let (code, l) = asm(|a, x| {
+        let mut cb = a.create_label();
+        a.push(x[0]).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut cb).unwrap();
+        a.in_(al, dx).unwrap();
+        a.ret().unwrap();
+        vec![cb]
+    });
+    let im = img(code, vec![]);
+    let p = discover(&im, &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE]);
+    assert_eq!(p.rejected_seeds, 1);
+    // Definite code is not filtered.
+    let p = discover(&im, &[], &[l[0]]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert!(p.bad_decodes.is_empty());
+}
+
+#[test]
+fn seed_after_ret_of_other_function() {
+    // Layout: entry: ret | int3 | A1: ret | A2: mov eax,2; ret | int3 | Z: push A1; ret
+    // Data run [A2, Z]. A2 directly follows A1's ret; A1 is only seeded by
+    // Z's push and is tried after A2, so the boundary test must not depend
+    // on A1 having been accepted.
+    let (code, l) = asm(|a, x| {
+        let mut a1 = a.create_label();
+        let mut a2 = a.create_label();
+        let mut z = a.create_label();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut a1).unwrap();
+        a.ret().unwrap();
+        a.set_label(&mut a2).unwrap();
+        a.mov(eax, 2u32).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut z).unwrap();
+        a.push(x[0]).unwrap();
+        a.ret().unwrap();
+        vec![a1, a2, z]
+    });
+    let p = discover(&img(code, dwords(&[l[1], l[2]])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0], l[1], l[2]]);
+    assert_eq!(p.rejected_seeds, 0);
+}
+
+#[test]
+fn seed_after_ret_imm16_accepted() {
+    // Thread start routine pushed by the entry, right after `ret 4` of an
+    // undiscovered function (as at the real XBE's main-thread start).
+    let (code, l) = asm(|a, x| {
+        let mut t = a.create_label();
+        a.push(x[0]).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.mov(eax, dword_ptr(esp + 4)).unwrap();
+        a.ret_1(4).unwrap();
+        a.set_label(&mut t).unwrap();
+        a.xor(eax, eax).unwrap();
+        a.ret_1(4).unwrap();
+        vec![t]
+    });
+    let p = discover(&img(code, vec![]), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+}
+
+#[test]
+fn implausible_filter_skips_callees() {
+    // CB (padded) calls IO, which uses port I/O: IO is definite code (a call
+    // target of accepted code), so only CB's own body is filtered.
+    let (code, l) = asm(|a, x| {
+        let mut cb = a.create_label();
+        let mut io = a.create_label();
+        a.push(x[0]).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut cb).unwrap();
+        a.call(io).unwrap();
+        a.ret().unwrap();
+        a.set_label(&mut io).unwrap();
+        a.mov(dx, 0x80c0u32).unwrap();
+        a.in_(al, dx).unwrap();
+        a.ret().unwrap();
+        vec![cb, io]
+    });
+    let p = discover(&img(code, vec![]), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0], l[1]]);
+    assert_eq!(p.rejected_seeds, 0);
 }
