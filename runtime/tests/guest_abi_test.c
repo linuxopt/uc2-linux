@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -17,6 +18,28 @@ int main(void) {
   uc2_eflags_set(c, 0x400);  /* DF only */
   CHECK(c->df == 1 && c->cf == 0 && c->of == 0);
   CHECK(uc2_eflags_get(c) == 0x402);
+
+  /* DF must not linger in eflags_rest */
+  uc2_eflags_set(c, 0x400); c->df = 0;
+  CHECK(uc2_eflags_get(c) == 0x2);
+  uc2_eflags_set(c, 0xFFFFFFFFu);
+  CHECK((c->eflags_rest & 0xCD5u) == 0);
+  {
+    static const struct { int off; uint32_t bit; } fl[] = {
+      {offsetof(GuestContext, cf), 0x1}, {offsetof(GuestContext, pf), 0x4},
+      {offsetof(GuestContext, af), 0x10}, {offsetof(GuestContext, zf), 0x40},
+      {offsetof(GuestContext, sf), 0x80}, {offsetof(GuestContext, df), 0x400},
+      {offsetof(GuestContext, of), 0x800} };
+    for (unsigned i = 0; i < sizeof fl / sizeof fl[0]; i++) {
+      uc2_eflags_set(c, 0xFFFFFFFFu);
+      uint32_t full = uc2_eflags_get(c);
+      ((uint8_t *)c)[fl[i].off] = 0;
+      CHECK(uc2_eflags_get(c) == (full & ~fl[i].bit));
+      uc2_eflags_set(c, 0);
+      ((uint8_t *)c)[fl[i].off] = 1;
+      CHECK(uc2_eflags_get(c) == (0x2u | fl[i].bit));
+    }
+  }
 
   size_t sz = (size_t)1 << 32;
   void *m = mmap(NULL, sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);

@@ -8,7 +8,12 @@
 #include <string.h>
 #include <xmmintrin.h>
 
+#ifdef __cplusplus
+extern "C" {
+static_assert(sizeof(long double) == 16, "x86-64 SysV long double (80-bit in 16 bytes) required");
+#else
 _Static_assert(sizeof(long double) == 16, "x86-64 SysV long double (80-bit in 16 bytes) required");
+#endif
 
 /* ---- Guest CPU state ---------------------------------------------------- */
 
@@ -64,9 +69,9 @@ static inline uint8_t uc2_parity(uint32_t v) {
   return (uint8_t)(!(__builtin_popcount(v & 0xFFu) & 1));
 }
 
-/* Compose EFLAGS: CF b0, PF b2, AF b4, ZF b6, SF b7, DF b10, OF b11; bit 1 always set. */
+/* Status mask 0xCD5. Compose EFLAGS: CF b0, PF b2, AF b4, ZF b6, SF b7, DF b10, OF b11; bit 1 always set. */
 static inline uint32_t uc2_eflags_get(const GuestContext *c) {
-  return (c->eflags_rest & ~0x8D5u) | 0x2u
+  return (c->eflags_rest & ~0xCD5u) | 0x2u
        | (uint32_t)c->cf | ((uint32_t)c->pf << 2) | ((uint32_t)c->af << 4)
        | ((uint32_t)c->zf << 6) | ((uint32_t)c->sf << 7)
        | ((uint32_t)c->df << 10) | ((uint32_t)c->of << 11);
@@ -74,7 +79,7 @@ static inline uint32_t uc2_eflags_get(const GuestContext *c) {
 static inline void uc2_eflags_set(GuestContext *c, uint32_t v) {
   c->cf = v & 1; c->pf = (v >> 2) & 1; c->af = (v >> 4) & 1; c->zf = (v >> 6) & 1;
   c->sf = (v >> 7) & 1; c->df = (v >> 10) & 1; c->of = (v >> 11) & 1;
-  c->eflags_rest = v & ~0x8D5u;
+  c->eflags_rest = v & ~0xCD5u;
 }
 
 /* ---- Host FP control ---------------------------------------------------- */
@@ -99,5 +104,9 @@ void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got);
 
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* UC2RT_GUEST_H */
