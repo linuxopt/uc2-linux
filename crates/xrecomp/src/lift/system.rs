@@ -13,6 +13,14 @@
 //!   (`Mov_cr_r32`, `Mov_r32_cr`, `Mov_dr_r32`, `Mov_r32_dr`) so the
 //!   direction is known; the runtime decodes the operands at ADDR. `hlt`
 //!   also ends the path (discovery's `Halt`).
+//! * `mov sreg, r/m` and `mov r/m, sreg` → `uc2_privileged` with the `Code`
+//!   name (`Mov_Sreg_r32m16`, `Mov_Sreg_rm16`, `Mov_r32m16_Sreg`,
+//!   `Mov_rm16_Sreg`). The lifted code does not write the destination of a
+//!   segment-register read (the guest's segments are flat and `fs:` is
+//!   `ctx->fs_base`); the runtime may, as it decodes the operands at ADDR.
+//! * Far jumps are block terminators (see `control`): `jmp far sel:off`
+//!   (`Jmp_ptr1632`) and `jmp far m16:32` (`Jmp_m1632`) call
+//!   `uc2_privileged` with the `Code` name, then continue at the offset.
 
 use super::operand::{ea, hex};
 use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
@@ -22,7 +30,14 @@ use std::fmt::Write as _;
 fn privileged(i: &Instruction) -> Option<String> {
     use Mnemonic as M;
     match i.code() {
-        Code::Mov_cr_r32 | Code::Mov_r32_cr | Code::Mov_dr_r32 | Code::Mov_r32_dr => {
+        Code::Mov_cr_r32
+        | Code::Mov_r32_cr
+        | Code::Mov_dr_r32
+        | Code::Mov_r32_dr
+        | Code::Mov_r32m16_Sreg
+        | Code::Mov_rm16_Sreg
+        | Code::Mov_Sreg_r32m16
+        | Code::Mov_Sreg_rm16 => {
             return Some(format!("{:?}", i.code()));
         }
         _ => {}

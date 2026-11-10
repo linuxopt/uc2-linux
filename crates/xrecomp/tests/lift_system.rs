@@ -69,6 +69,13 @@ fn privileged_instructions_call_uc2_privileged() {
         (vec![0x0F, 0x20, 0xD8], "Mov_r32_cr"),
         (vec![0x0F, 0x23, 0xF9], "Mov_dr_r32"),
         (vec![0x0F, 0x21, 0xF2], "Mov_r32_dr"),
+        // mov [ecx], es / mov eax, ds / mov ds, eax / mov ds, [ecx] (66) /
+        // mov ax, cs (66)
+        (vec![0x8C, 0x01], "Mov_r32m16_Sreg"),
+        (vec![0x8C, 0xD8], "Mov_r32m16_Sreg"),
+        (vec![0x8E, 0xD8], "Mov_Sreg_r32m16"),
+        (vec![0x66, 0x8E, 0x19], "Mov_Sreg_rm16"),
+        (vec![0x66, 0x8C, 0xC8], "Mov_rm16_Sreg"),
     ];
     for (bytes, what) in forms {
         let (c, lcx) = lift_bytes(&bytes);
@@ -80,10 +87,40 @@ fn privileged_instructions_call_uc2_privileged() {
         );
         assert!(lcx.unimpl.borrow().is_empty(), "{what}: {c}");
     }
+    // A segment-register read leaves its destination unchanged.
+    let (c, _) = lift_bytes(&[0x8C, 0xD8]);
+    assert!(!c.contains("ctx->r[EAX] ="), "{c}");
     // hlt ends the path after the call.
     let c = lift(|a| a.hlt());
     assert!(
         c.contains("  uc2_privileged(ctx, 0x00300000u, \"Hlt\");\n  return;\n"),
+        "{c}"
+    );
+}
+
+#[test]
+fn far_jumps_call_uc2_privileged() {
+    // sti; jmp far 8:0x300008 (the next instruction, a CS reload);
+    // mov eax, ecx; ret
+    let mut code = vec![0xFB, 0xEA, 0x08, 0x00, 0x30, 0x00, 0x08, 0x00];
+    code.extend([0x89, 0xC8, 0xC3]);
+    let (c, lcx) = lift_bytes(&code);
+    assert!(lcx.unimpl.borrow().is_empty(), "{c}");
+    let jmp = c
+        .find("  uc2_privileged(ctx, 0x00300001u, \"Jmp_ptr1632\");\n")
+        .expect(&c);
+    assert!(
+        c[jmp..].contains("ctx->r[EAX] = ctx->r[ECX];"),
+        "execution continues at the offset: {c}"
+    );
+    // jmp far fword [ecx]: the offset is the first dword.
+    let (c, lcx) = lift_bytes(&[0xFF, 0x29]);
+    assert!(lcx.unimpl.borrow().is_empty(), "{c}");
+    assert!(
+        c.contains(
+            "  uc2_privileged(ctx, 0x00300000u, \"Jmp_m1632\");\n  \
+             uc2_jump_indirect(ctx, M32((uint32_t)(ctx->r[ECX])));\n  return;\n"
+        ),
         "{c}"
     );
 }

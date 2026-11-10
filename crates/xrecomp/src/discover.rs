@@ -150,6 +150,11 @@ fn classify(img: &dyn Image, i: &Instruction) -> Flow {
         FlowControl::Call if near => Flow::Call(i.near_branch32()),
         FlowControl::Call => Flow::Next,
         FlowControl::UnconditionalBranch if near => Flow::Jump(i.near_branch32()),
+        // A CS reload (`jmp far sel:off`): segments are flat, so control
+        // continues at the offset.
+        FlowControl::UnconditionalBranch if i.code() == Code::Jmp_ptr1632 => {
+            Flow::Jump(i.far_branch32())
+        }
         FlowControl::UnconditionalBranch => Flow::Indirect,
         FlowControl::ConditionalBranch => Flow::Cond(i.near_branch_target() as u32),
         FlowControl::IndirectBranch => match switch::analyze(img, i) {

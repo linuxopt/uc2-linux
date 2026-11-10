@@ -368,6 +368,28 @@ fn other_indirect_jump() {
 }
 
 #[test]
+fn far_jump_continues_at_its_offset() {
+    // entry: sti; jmp far 8:NEXT (CS reload); NEXT: mov eax, ecx; ret 8
+    let (code, l) = asm(|a, x| {
+        let mut next = a.create_label();
+        a.sti().unwrap();
+        let mut far = vec![0xEA];
+        far.extend(x[0].to_le_bytes());
+        far.extend([0x08, 0x00]);
+        a.db(&far).unwrap();
+        a.set_label(&mut next).unwrap();
+        a.mov(eax, ecx).unwrap();
+        a.ret_1(8).unwrap();
+        vec![next]
+    });
+    let p = discover(&img(code, vec![]), &[], &[]);
+    let f = &p.functions[&CODE];
+    assert_eq!(f.blocks[&CODE].term, Terminator::Jump(l[0]));
+    assert_eq!(f.blocks[&l[0]].term, Terminator::Ret { pop: 8 });
+    assert_eq!(function_starts(&p), vec![CODE]);
+}
+
+#[test]
 fn vtable_in_data_seeds_functions() {
     let (code, l) = asm(|a, _| {
         let mut f: Vec<CodeLabel> = (0..4).map(|_| a.create_label()).collect();

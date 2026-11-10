@@ -21,6 +21,10 @@
 //!   `uc2_jump_indirect(ctx, <target>); return;` (`jmp [slot]` →
 //!   `uc2_kernel_call(ctx, ORD); return;`, the return address being on the
 //!   stack already).
+//! * Far jumps (segments are flat): `jmp far sel:off` is a `Jump` (or
+//!   `TailCall`) to the offset, preceded by `uc2_privileged(ctx, addr,
+//!   "Jmp_ptr1632");`; `jmp far m16:32` → `uc2_privileged(ctx, addr,
+//!   "Jmp_m1632"); uc2_jump_indirect(ctx, M32(<ea>)); return;`.
 //! * `Switch` → `switch (<index register>) { case k: goto L_t; …
 //!   default: uc2_unimpl(.., "switch out of range"); return; }`. The index
 //!   register at the `jmp` already holds the byte-table value of a
@@ -205,6 +209,14 @@ pub(super) fn terminator(
         Ok(format!("L_{to:08x}"))
     };
     let last = b.insts.last().filter(|i| super::is_branch(i));
+    if let Some(i) = last.filter(|i| matches!(i.code(), Code::Jmp_ptr1632 | Code::Jmp_m1632)) {
+        let _ = writeln!(
+            out,
+            "  uc2_privileged(ctx, 0x{:08x}u, \"{:?}\");",
+            i.ip32(),
+            i.code()
+        );
+    }
     match &b.term {
         Terminator::Fallthrough(t) | Terminator::Jump(t) => {
             exists(*t)?;
@@ -262,24 +274,36 @@ pub(super) fn terminator(
             }
             out.push_str("  return;\n");
         }
-        Terminator::IndirectJump => match last.filter(|i| i.code() == Code::Jmp_rm32) {
-            Some(i) => {
-                match kernel_slot(i, cx) {
-                    Some(Slot::Kernel(ord)) => {
-                        let _ = writeln!(out, "  uc2_kernel_call(ctx, {ord});");
-                    }
-                    Some(Slot::Unknown) => unimpl(out, i.ip32(), "kernel slot", cx),
-                    None => match operand::read(i, 0, 32) {
-                        Some(t) => {
-                            let _ = writeln!(out, "  uc2_jump_indirect(ctx, {t});");
+        Terminator::IndirectJump => {
+            match last.filter(|i| matches!(i.code(), Code::Jmp_rm32 | Code::Jmp_m1632)) {
+                // The far pointer's offset is its first dword.
+                Some(i) if i.code() == Code::Jmp_m1632 => {
+                    match operand::ea(i) {
+                        Some(a) => {
+                            let _ = writeln!(out, "  uc2_jump_indirect(ctx, M32({a}));");
                         }
                         None => unimpl_inst(out, i, cx),
-                    },
+                    }
+                    out.push_str("  return;\n");
                 }
-                out.push_str("  return;\n");
+                Some(i) => {
+                    match kernel_slot(i, cx) {
+                        Some(Slot::Kernel(ord)) => {
+                            let _ = writeln!(out, "  uc2_kernel_call(ctx, {ord});");
+                        }
+                        Some(Slot::Unknown) => unimpl(out, i.ip32(), "kernel slot", cx),
+                        None => match operand::read(i, 0, 32) {
+                            Some(t) => {
+                                let _ = writeln!(out, "  uc2_jump_indirect(ctx, {t});");
+                            }
+                            None => unimpl_inst(out, i, cx),
+                        },
+                    }
+                    out.push_str("  return;\n");
+                }
+                None => unsupported(out, b, cx),
             }
-            None => unsupported(out, b, cx),
-        },
+        }
         Terminator::Halt => {
             match b.insts.last() {
                 // A halting instruction already emitted its own call
