@@ -74,11 +74,11 @@ impl IsoFs {
         if size == 0 {
             return Ok(Vec::new());
         }
-        let mut data = vec![0u8; size as usize];
         let start = self.sector_off(sector);
         if start.saturating_add(size as u64) > self.len {
             return Err(FsError::Corrupt("directory lies beyond the end of the image".into()));
         }
+        let mut data = vec![0u8; size as usize];
         self.read_exact_at(start, &mut data)?;
         let mut out = Vec::new();
         let mut seen = HashSet::new();

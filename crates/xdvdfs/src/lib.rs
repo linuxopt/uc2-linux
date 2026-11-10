@@ -50,7 +50,11 @@ pub(crate) fn components(path: &str) -> Vec<&str> {
 /// Open a Redump/XISO image file or an extracted game folder.
 pub fn open(path: &Path) -> Result<Box<dyn GameFs>, FsError> {
     if path.is_dir() {
-        Ok(Box::new(folder::FolderFs::new(path)))
+        let fs = folder::FolderFs::new(path);
+        if fs.read("default.xbe").is_err() {
+            return Err(FsError::NotXbox);
+        }
+        Ok(Box::new(fs))
     } else {
         Ok(Box::new(iso::IsoFs::open(path)?))
     }

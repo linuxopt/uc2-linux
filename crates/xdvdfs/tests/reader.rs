@@ -87,13 +87,80 @@ fn random_file_is_not_xbox() {
     assert!(matches!(xdvdfs::open(&write_temp(&d, "r.iso", &[0x55; 70000])), Err(FsError::NotXbox)));
 }
 
-#[test]
-fn truncated_image_is_corrupt_not_panic() {
+const ROOT_DIR: usize = 33 * 2048;
+const DESC: usize = 32 * 2048;
+
+fn open_bytes(img: &[u8]) -> Result<Box<dyn xdvdfs::GameFs>, FsError> {
     let d = tempfile::tempdir().unwrap();
+    let p = write_temp(&d, "c.iso", img);
+    xdvdfs::open(&p)
+}
+
+fn expect_corrupt(img: &[u8]) {
+    let fs = open_bytes(img).expect("open should succeed on a valid descriptor");
+    assert!(matches!(fs.read("default.xbe"), Err(FsError::Corrupt(_))));
+}
+
+#[test]
+fn folder_without_default_xbe_is_not_xbox() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(matches!(xdvdfs::open(d.path()), Err(FsError::NotXbox)));
+    std::fs::write(d.path().join("DEFAULT.XBE"), b"x").unwrap();
+    assert!(xdvdfs::open(d.path()).is_ok());
+}
+
+#[test]
+fn truncated_mid_directory_is_corrupt() {
     let mut img = sample();
-    img.truncate(0x10800);
-    let p = write_temp(&d, "trunc.iso", &img);
-    if let Ok(fs) = xdvdfs::open(&p) {
-        assert!(matches!(fs.read("default.xbe"), Err(FsError::Corrupt(_) | FsError::Io(_))));
-    }
+    img.truncate(0x10800); // root directory starts exactly at EOF
+    expect_corrupt(&img);
+    let mut img = sample();
+    img.truncate(ROOT_DIR + 100);
+    expect_corrupt(&img);
+}
+
+#[test]
+fn truncated_mid_file_is_corrupt() {
+    let mut img = sample();
+    img.truncate(34 * 2048 + 4); // default.xbe (8 bytes) cut in half
+    expect_corrupt(&img);
+}
+
+#[test]
+fn directory_tree_loop_is_corrupt() {
+    let mut img = sample();
+    // second entry (at byte 28) points its right child at itself
+    img[ROOT_DIR + 28 + 2..ROOT_DIR + 28 + 4].copy_from_slice(&7u16.to_le_bytes());
+    expect_corrupt(&img);
+}
+
+#[test]
+fn entry_offset_out_of_bounds_is_corrupt() {
+    let mut img = sample();
+    img[ROOT_DIR + 2..ROOT_DIR + 4].copy_from_slice(&0x7000u16.to_le_bytes());
+    expect_corrupt(&img);
+    let mut img = sample();
+    img[DESC + 24..DESC + 28].copy_from_slice(&32u32.to_le_bytes()); // entry header cut off
+    expect_corrupt(&img);
+}
+
+#[test]
+fn entry_name_out_of_bounds_is_corrupt() {
+    let mut img = sample();
+    img[DESC + 24..DESC + 28].copy_from_slice(&44u32.to_le_bytes()); // second name cut off
+    expect_corrupt(&img);
+}
+
+#[test]
+fn directory_beyond_image_is_corrupt() {
+    let mut img = sample();
+    img[DESC + 20..DESC + 24].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+    expect_corrupt(&img);
+}
+
+#[test]
+fn oversized_root_size_is_corrupt_without_allocating() {
+    let mut img = sample();
+    img[DESC + 24..DESC + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+    expect_corrupt(&img);
 }
