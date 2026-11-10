@@ -4,6 +4,12 @@
 #ifndef UC2RT_GUEST_H
 #define UC2RT_GUEST_H
 
+/* Version of this contract, bumped on any incompatible change. xrecomp
+ * writes the version its output was generated for into report.json
+ * (`abi_version`, from the Rust constant xrecomp::UC2RT_ABI_VERSION, which
+ * a test keeps equal to this). */
+#define UC2RT_ABI_VERSION 1
+
 #include <stdint.h>
 #include <string.h>
 #include <xmmintrin.h>
@@ -618,6 +624,11 @@ void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got);
 
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;
+
+/* Generated in functions.c: every lifted function, sorted by guest address
+ * (strictly ascending), and their number. */
+extern const UC2FuncEntry uc2_func_table[];
+extern const uint32_t uc2_func_count;
 
 /* ---- SSE/MMX helpers ------------------------------------------------------
  * SSE: every operation that depends on MXCSR (arithmetic, sqrt, rcp, rsqrt,

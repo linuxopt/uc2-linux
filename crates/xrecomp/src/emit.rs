@@ -10,7 +10,8 @@
 //!   `uc2_func_table` with `uc2_func_count`.
 //! - `symbols.tsv`: `0x%08x<TAB>name` per function (profile name else
 //!   `f_%08x`).
-//! - `report.json`: counts, the unimplemented-instruction histogram, the
+//! - `report.json`: `abi_version` ([`crate::UC2RT_ABI_VERSION`]), counts,
+//!   the unimplemented-instruction histogram, the
 //!   whole-program checks ([`crate::checks`]) as `checks`: for each check
 //!   `hits` (every address) and `unallowed` (those the profile's `[[allow]]`
 //!   does not list), and `stale_allows` (allow entries that no longer hit),
@@ -77,6 +78,7 @@ struct StaleAllow<'a> {
 
 #[derive(Serialize)]
 struct Report<'a> {
+    abi_version: u32,
     bad_decodes: &'a [u32],
     blocks: usize,
     checks: BTreeMap<&'static str, CheckReport<'a>>,
@@ -322,6 +324,7 @@ pub fn emit_with_threads(
         .filter(|(k, a)| !hits.get(k).is_some_and(|v| v.contains(a)))
         .collect();
     let report = Report {
+        abi_version: crate::UC2RT_ABI_VERSION,
         bad_decodes: &p.bad_decodes,
         blocks: funcs.iter().map(|f| f.blocks.len()).sum(),
         checks: hits

@@ -144,6 +144,7 @@ fn shards_table_symbols_report_and_compile() {
     assert_eq!(rep["shards"], 3);
     assert_eq!(rep["xbe_sha1"], "ab".repeat(20));
     assert_eq!(rep["xrecomp_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(rep["abi_version"], xrecomp::UC2RT_ABI_VERSION);
     assert_eq!(rep["unimpl"], serde_json::json!({}));
     assert_eq!(rep["bad_decodes"], serde_json::json!([]));
 
@@ -410,4 +411,17 @@ fn emit_keeps_flags_live_into_a_tail_called_function() {
     let cmp = s.find("/* 00401005: cmp eax,ebx */").expect("cmp");
     let tail = s[cmp..].find("f_00401007(ctx);").expect("tail call") + cmp;
     assert!(s[cmp..tail].contains("ctx->zf ="), "{s}");
+}
+
+/// The ABI version written to report.json is guest.h's `UC2RT_ABI_VERSION`.
+#[test]
+fn abi_version_matches_guest_h() {
+    let h = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/include/uc2rt/guest.h");
+    let h = std::fs::read_to_string(h).unwrap();
+    let defs: Vec<&str> = h
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("#define UC2RT_ABI_VERSION "))
+        .collect();
+    assert_eq!(defs.len(), 1, "exactly one UC2RT_ABI_VERSION define");
+    assert_eq!(defs[0].trim(), xrecomp::UC2RT_ABI_VERSION.to_string());
 }
