@@ -40,6 +40,13 @@ void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got) {
   (void)c; fprintf(stderr, "uc2_ret_mismatch(expected=0x%08x, got=0x%08x)\n", expected, got); die(__func__);
 }
 
+void uc2_hle(GuestContext *c, uint32_t addr, const char *name) {
+  (void)c; fprintf(stderr, "uc2_hle(addr=0x%08x, name=%s)\n", addr, name); die(__func__);
+}
+void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on) {
+  (void)c; fprintf(stderr, "uc2_set_if(addr=0x%08x, on=%u)\n", addr, on); die(__func__);
+}
+
 /* Pentium III: max leaf 2, "GenuineIntel", leaf 1 EAX=0x68A EDX=0x0383F9FF. */
 void uc2_cpuid(GuestContext *c) {
   uint32_t leaf = c->r[EAX];

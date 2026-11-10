@@ -1,0 +1,23 @@
+[package]
+name = "uc2fs-ffi"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+name = "uc2fs_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# Exports the test-image builders (`uc2fs_test_write_image`, later
+# `uc2xbe_test_build`). Only the runtime's Catch2 tests link a staticlib built
+# with this; libuc2rt.so never does.
+test-builders = ["xdvdfs/testimg", "xbe/testxbe"]
+
+[dependencies]
+xdvdfs = { path = "../xdvdfs" }
+xbe = { path = "../xbe" }
+
+[dev-dependencies]
+tempfile = "3"
+xdvdfs = { path = "../xdvdfs", features = ["testimg"] }
+xbe = { path = "../xbe", features = ["testxbe"] }

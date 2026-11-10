@@ -1,0 +1,77 @@
+cmake_minimum_required(VERSION 3.24)
+project(uc2rt LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+option(UC2_BUILD_TESTS "Build the Catch2 tests (fetches Catch2)" ON)
+
+# Build directories live outside the checkout (R11); cargo's target dirs sit
+# inside this CMake build dir, one per feature set so they never clobber.
+set(UC2_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+find_program(UC2_CARGO cargo REQUIRED)
+
+file(GLOB_RECURSE UC2_RUST_SOURCES CONFIGURE_DEPENDS
+    ${UC2_REPO_ROOT}/crates/uc2fs-ffi/src/*.rs
+    ${UC2_REPO_ROOT}/crates/xdvdfs/src/*.rs
+    ${UC2_REPO_ROOT}/crates/xbe/src/*.rs)
+set(UC2_RUST_MANIFESTS
+    ${UC2_REPO_ROOT}/Cargo.toml ${UC2_REPO_ROOT}/Cargo.lock
+    ${UC2_REPO_ROOT}/crates/uc2fs-ffi/Cargo.toml
+    ${UC2_REPO_ROOT}/crates/xdvdfs/Cargo.toml
+    ${UC2_REPO_ROOT}/crates/xbe/Cargo.toml)
+
+# uc2_cargo_staticlib(<variant> [<cargo feature args>...]) defines the IMPORTED
+# static library uc2fs_ffi_<variant>, built by cargo into its own target dir.
+function(uc2_cargo_staticlib variant)
+  set(tdir ${CMAKE_BINARY_DIR}/cargo-${variant})
+  set(lib ${tdir}/release/libuc2fs_ffi.a)
+  add_custom_command(
+    OUTPUT ${lib}
+    COMMAND ${UC2_CARGO} build --release -p uc2fs-ffi ${ARGN}
+            --manifest-path ${UC2_REPO_ROOT}/Cargo.toml --target-dir ${tdir}
+    DEPENDS ${UC2_RUST_SOURCES} ${UC2_RUST_MANIFESTS}
+    COMMENT "cargo build uc2fs-ffi (${variant})"
+    VERBATIM)
+  add_custom_target(uc2fs_ffi_${variant}_build DEPENDS ${lib})
+  add_library(uc2fs_ffi_${variant} STATIC IMPORTED GLOBAL)
+  set_target_properties(uc2fs_ffi_${variant} PROPERTIES
+      IMPORTED_LOCATION ${lib}
+      INTERFACE_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/include
+      INTERFACE_LINK_LIBRARIES "gcc_s;util;rt;pthread;m;dl;c")
+  add_dependencies(uc2fs_ffi_${variant} uc2fs_ffi_${variant}_build)
+endfunction()
+
+uc2_cargo_staticlib(prod)
+if(UC2_BUILD_TESTS)
+  uc2_cargo_staticlib(test --features test-builders)
+endif()
+
+function(uc2_warnings target)
+  target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+endfunction()
+
+# The runtime library the generated game links against. Everything is hidden
+# except what carries UC2RT_API and the guest hooks (hooks.cpp, below).
+add_library(uc2rt SHARED
+    src/log.cpp src/game.cpp src/hooks.cpp)
+target_include_directories(uc2rt PUBLIC include PRIVATE src)
+target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod ${CMAKE_DL_LIBS})
+uc2_warnings(uc2rt)
+# The hooks must be visible to the game library; keep C linkage from guest.h.
+set_source_files_properties(src/hooks.cpp PROPERTIES COMPILE_OPTIONS -fvisibility=default)
+
+add_executable(uc2-run src/main.cpp)
+target_link_libraries(uc2-run PRIVATE uc2rt)
+target_include_directories(uc2-run PRIVATE src)
+uc2_warnings(uc2-run)
+
+if(UC2_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

@@ -14,6 +14,12 @@ fn real_xbe() {
         (0x10000, 0x26867f, 0x39d460, 0x39dd24)
     );
     assert!(matches!(x.kind, XbeKind::Retail));
+    assert_eq!(x.stack_commit, 0x40000);
+    let t = x.tls_directory().expect("UC2 has a TLS directory");
+    // No template data, 8 bytes of zero fill, the index slot in a section.
+    assert_eq!((t.raw_start, t.raw_end, t.callbacks, t.zero_fill), (0, 0, 0, 8));
+    assert!(x.section_at(t.index_addr).is_some());
+    assert_eq!(x.image().len(), 0x469688);
     assert_eq!(x.sections.len(), 18);
     assert_eq!(
         x.section(".text").map(|s| (s.va, s.vsize, s.raw_off)),

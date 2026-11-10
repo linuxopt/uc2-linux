@@ -8,7 +8,7 @@
  * writes the version its output was generated for into report.json
  * (`abi_version`, from the Rust constant xrecomp::UC2RT_ABI_VERSION, which
  * a test keeps equal to this). */
-#define UC2RT_ABI_VERSION 1
+#define UC2RT_ABI_VERSION 2
 
 #include <stdint.h>
 #include <string.h>
@@ -621,6 +621,14 @@ void uc2_interrupt(GuestContext *c, uint32_t addr, uint8_t vector);
 void uc2_cpuid(GuestContext *c);
 uint64_t uc2_rdtsc(GuestContext *c);
 void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got);
+/* An HLE function (profile `hle` entry): the body of the lifted function at
+ * guest address addr is this call. The runtime looks `name` up in its handler
+ * registry and runs the handler on ctx (guest call state at addr), returning
+ * as the guest function would; an unregistered name is fatal. (ABI 2) */
+void uc2_hle(GuestContext *c, uint32_t addr, const char *name);
+/* The lifted `popfd` at addr set the interrupt flag to `on` (0 or 1). cli and
+ * sti arrive through uc2_privileged. (ABI 2) */
+void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on);
 
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;
