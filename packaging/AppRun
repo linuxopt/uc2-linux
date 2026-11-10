@@ -2,5 +2,5 @@
 # AppImage entry point: point the launcher at the bundled profiles, then start it.
 # (linuxdeploy wraps this script and sources the Qt hooks before running it.)
 HERE="$(dirname "$(readlink -f "$0")")"
-export UC2_PROFILES="$HERE/usr/share/uc2-native/profiles"
+export UC2_PROFILES="${UC2_PROFILES:-$HERE/usr/share/uc2-native/profiles}"
 exec "$HERE/usr/bin/uc2-launcher" "$@"

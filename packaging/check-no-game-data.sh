@@ -23,17 +23,24 @@ done < <(find "$root" -type f \( -iname '*.xbe' -o -iname '*.iso' -o -iname '*.u
     -o -iname '*.usx' -o -iname '*.utx' -o -iname '*.uax' -o -iname '*.ut2' -o -iname '*.xmv' \
     -o -iname '*.xpr' \) -print0)
 
-# XBE magic at offset 0.
+# Size cap, XBE magic at offset 0, and (non-ELF files only) the XDVDFS marker string.
+# ELF files are skipped for the marker search: libraries may legitimately contain the string.
+printf 'XBEH' > "$tmp/xbeh.ref"
+printf '\177ELF' > "$tmp/elf.ref"
 while IFS= read -r -d '' f; do
-    if [ "$(head -c 4 -- "$f" 2>/dev/null | tr -d '\0')" = "XBEH" ]; then
-        echo "XBEH MAGIC: ${f#"$root"/}"; fail=1
+    rel=${f#"$root"/}
+    if [ "$(stat -c %s -- "$f")" -gt $((512 * 1024 * 1024)) ]; then
+        echo "TOO LARGE (>512 MiB): $rel"; fail=1
+    fi
+    if head -c 4 -- "$f" | cmp -s -n 4 - "$tmp/xbeh.ref"; then
+        echo "XBEH MAGIC: $rel"; fail=1
+    fi
+    if ! head -c 4 -- "$f" | cmp -s -n 4 - "$tmp/elf.ref"; then
+        if grep -qaF 'MICROSOFT*XBOX*MEDIA' -- "$f"; then
+            echo "XDVDFS MARKER: $rel"; fail=1
+        fi
     fi
 done < <(find "$root" -type f -print0)
-
-# Xbox disc image marker string.
-while IFS= read -r -d '' f; do
-    echo "XDVDFS MARKER: ${f#"$root"/}"; fail=1
-done < <(grep -rlaF --null 'MICROSOFT*XBOX*MEDIA' "$root" 2>/dev/null || true)
 
 if [ "$fail" -ne 0 ]; then
     echo "check-no-game-data: FAILED" >&2

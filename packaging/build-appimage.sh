@@ -14,10 +14,12 @@ out=$repo/out/UC2-Native-x86_64.AppImage
 mkdir -p "$tools" "$root"
 
 # --- tools: download missing ones (R51), verify sha256 against tools.lock --------------
-while read -r name url sha; do
+while read -r name url sha || [ -n "$name" ]; do
     case "$name" in ''|'#'*) continue ;; esac
     f=$tools/$name
+    fresh=0
     if [ ! -f "$f" ]; then
+        fresh=1
         echo ">> downloading $name"
         curl -fL -o "$f.part" "$url"
         mv "$f.part" "$f"
@@ -27,6 +29,8 @@ while read -r name url sha; do
         echo "sha256 mismatch for $f" >&2
         echo "  expected: $sha" >&2
         echo "  actual:   $actual" >&2
+        # A file we just downloaded is bad: remove it. A pre-existing one is left alone.
+        if [ "$fresh" = 1 ]; then rm -f "$f"; echo "  (removed fresh download)" >&2; fi
         exit 1
     fi
     chmod +x "$f"
@@ -42,6 +46,8 @@ rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/uc2-native/profiles"
 install -m755 "$cmake_dir/uc2-launcher" "$appdir/usr/bin/uc2-launcher"
 install -m755 "$repo/target/release/xrecomp" "$appdir/usr/bin/xrecomp"
+# Strip our own binaries with host strip (linuxdeploy's bundled strip is too old, see NO_STRIP).
+strip "$appdir/usr/bin/uc2-launcher" "$appdir/usr/bin/xrecomp"
 install -m644 "$repo"/profiles/*.toml "$appdir/usr/share/uc2-native/profiles/"
 # linuxdeploy names the icon after the file, so stage it as uc2-native.svg.
 icondir=$root/icon
@@ -55,8 +61,11 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 export NO_STRIP=1
 export PATH="$tools:$PATH"   # so linuxdeploy finds linuxdeploy-plugin-qt
 export QMAKE
-QMAKE=$(command -v qmake6)
+QMAKE=$(command -v qmake6) || { echo "error: qmake6 not found in PATH (install Qt 6 development tools)" >&2; exit 1; }
 export QML_SOURCES_PATHS="$repo/launcher/qml"
+# Where the plugin finds our own QML module (UC2Launcher/qmldir) so it does not report
+# "Missing qml module" for it.
+export QML_MODULES_PATHS="$cmake_dir"
 qt_plugdir=$("$QMAKE" -query QT_INSTALL_PLUGINS)
 # Platform plugins besides the default xcb: wayland for Wayland desktops, and offscreen so
 # the packaged app can be smoke-tested headlessly (QT_QPA_PLATFORM=offscreen).
@@ -72,6 +81,29 @@ export EXTRA_PLATFORM_PLUGINS=$extra
     --icon-file "$icondir/uc2-native.svg" \
     --custom-apprun "$here/AppRun" \
     --plugin qt
+
+# --- wayland sub-plugins (R53) ------------------------------------------------------------
+# libqwayland.so needs the shell/decoration/graphics sub-plugin dirs at runtime.
+# linuxdeploy-plugin-qt does not deploy them (EXTRA_QT_PLUGINS/EXTRA_QT_MODULES did not
+# help with this Qt), so copy them, fix their rpath, and let linuxdeploy resolve the
+# extra libraries they need (Qt6WlShellIntegration, Qt6Svg, wayland-egl).
+if [ -f "$appdir/usr/plugins/platforms/libqwayland.so" ] || [ -f "$appdir/usr/plugins/platforms/libqwayland-generic.so" ]; then
+    command -v patchelf >/dev/null || { echo "error: patchelf not found (needed for wayland sub-plugins)" >&2; exit 1; }
+    qt_libdir=$("$QMAKE" -query QT_INSTALL_LIBS)
+    for d in wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
+        mkdir -p "$appdir/usr/plugins/$d"
+        cp "$qt_plugdir/$d"/*.so "$appdir/usr/plugins/$d/"
+        for so in "$appdir/usr/plugins/$d"/*.so; do patchelf --set-rpath '$ORIGIN/../../lib' "$so"; done
+    done
+    libs=()
+    for l in libQt6WlShellIntegration.so.6 libQt6Svg.so.6; do
+        [ -e "$qt_libdir/$l" ] && libs+=(--library "$qt_libdir/$l")
+    done
+    for l in /usr/lib/libwayland-egl.so.1 /usr/lib64/libwayland-egl.so.1 /usr/lib/x86_64-linux-gnu/libwayland-egl.so.1; do
+        [ -e "$l" ] && { libs+=(--library "$l"); break; }
+    done
+    "$tools/linuxdeploy-x86_64.AppImage" --appdir "$appdir" "${libs[@]}"
+fi
 
 # --- pack ------------------------------------------------------------------------------
 mkdir -p "$repo/out"
