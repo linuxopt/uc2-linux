@@ -107,16 +107,14 @@ pub fn profiles_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("UC2_PROFILES") {
         return PathBuf::from(d);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(d) = exe
             .parent()
             .and_then(|p| p.parent())
             .map(|p| p.join("share/uc2-native/profiles"))
-        {
-            if d.is_dir() {
-                return d;
-            }
-        }
+        && d.is_dir()
+    {
+        return d;
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles")
 }
