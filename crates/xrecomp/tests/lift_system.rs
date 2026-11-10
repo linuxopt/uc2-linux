@@ -134,13 +134,18 @@ fn interrupts() {
         "{c}"
     );
     assert!(c.contains("ctx->r[EAX] = r;"), "{c}");
-    // int3 ends the path.
-    let (c, lcx) = lift_bytes(&asm(|a| a.int3()));
+    // int3 (CC) calls the same entry point as `int 3` (CD 03) and ends the
+    // path; it is not unimplemented.
+    let c = lift(|a| a.int3());
     assert!(
-        c.contains("  uc2_unimpl(ctx, 0x00300000u, \"int3\");\n  return;\n"),
+        c.contains("  uc2_interrupt(ctx, 0x00300000u, 0x3u);\n  return;\n"),
         "{c}"
     );
-    assert_eq!(lcx.unimpl.borrow().get("int3"), Some(&1));
+    let c = lift(|a| a.db(&[0xCD, 0x03]));
+    assert!(
+        c.contains("  uc2_interrupt(ctx, 0x00300000u, 0x3u);\n"),
+        "{c}"
+    );
     let (c, lcx) = lift_bytes(&[0xCE]);
     assert!(c.contains("uc2_unimpl(ctx, 0x00300000u, \"Into\");"), "{c}");
     assert_eq!(lcx.unimpl.borrow().get("Into"), Some(&1));
