@@ -23,11 +23,13 @@
 //! hang (10 s) is reported as a `status` mismatch for that case only.
 //!
 //! Module split: `case` (model, defaults, file formats), `compile` (building
-//! runners into `target/difftest/<hash>/`), `compare` ([`Mismatch`]).
+//! runners into `target/difftest/<hash>/`), `compare` ([`Mismatch`]),
+//! [`fuzz`] (random instruction sequences and shrinking).
 
 mod case;
 mod compare;
 mod compile;
+pub mod fuzz;
 
 pub use case::{
     CODE, Case, CpuState, DATA, DEFAULT_FSW_MASK, PAGE, STACK, STATUS_FLAGS, case_from_asm,
@@ -47,6 +49,10 @@ pub struct RunOpts {
     /// Flip bit 0 of register `.1` (EAX = 0 … EDI = 7) in the lifted result
     /// of case `.0`: proves the comparer can fail.
     pub corrupt_lifted_reg: Option<(usize, usize)>,
+    /// Build the lifted runner under this directory instead of
+    /// `target/difftest` (e.g. a scratch directory for one-off case sets,
+    /// deleted afterwards).
+    pub build_root: Option<std::path::PathBuf>,
 }
 
 /// [`run_cases_with`] with default options.
@@ -136,7 +142,8 @@ pub fn run_cases_stats(cases: &[Case], opts: &RunOpts) -> (Vec<Mismatch>, RunSta
     }
     let native = compile::native_runner().unwrap_or_else(|e| panic!("{e}"));
     let (cases_c, notes) = generate_c(cases);
-    let lifted = compile::lifted_runner(&cases_c).unwrap_or_else(|e| panic!("{e}"));
+    let lifted = compile::lifted_runner(&cases_c, opts.build_root.as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
 
     let dir = lifted.parent().expect("runner directory");
     let tag = compile::unique("run");

@@ -90,6 +90,7 @@ fn comparer_detects_a_corrupted_register() {
     let want = r[0].wrapping_add(r[1]);
     let opts = RunOpts {
         corrupt_lifted_reg: Some((0, 0)),
+        ..RunOpts::default()
     };
     let m = run_cases_with(std::slice::from_ref(&case), &opts);
     assert_eq!(m.len(), 1, "{m:#?}");

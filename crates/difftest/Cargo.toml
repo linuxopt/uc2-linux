@@ -6,4 +6,4 @@ edition.workspace = true
 [dependencies]
 xrecomp = { path = "../xrecomp" }
 sha1 = "0.10"
-iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "code_asm", "op_code_info", "intel"] }

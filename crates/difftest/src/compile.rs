@@ -42,7 +42,7 @@ fn runtime(rel: &str) -> PathBuf {
 
 /// `$CARGO_TARGET_DIR` (relative to the workspace if relative), else the
 /// workspace's `target`.
-fn target_dir() -> PathBuf {
+pub(crate) fn target_dir() -> PathBuf {
     match std::env::var_os("CARGO_TARGET_DIR") {
         Some(d) if Path::new(&d).is_absolute() => PathBuf::from(d),
         Some(d) => workspace().join(d),
@@ -66,6 +66,11 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
 
 /// `target/difftest/<sha1 of parts>` (created).
 fn dir_for(parts: &[&[u8]]) -> Result<PathBuf, String> {
+    dir_in(&target_dir().join("difftest"), parts)
+}
+
+/// `root/<sha1 of parts>` (created).
+fn dir_in(root: &Path, parts: &[&[u8]]) -> Result<PathBuf, String> {
     let mut h = Sha1::new();
     for p in parts {
         h.update((p.len() as u64).to_le_bytes());
@@ -75,7 +80,7 @@ fn dir_for(parts: &[&[u8]]) -> Result<PathBuf, String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let d = target_dir().join("difftest").join(hex);
+    let d = root.join(hex);
     std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     Ok(d)
 }
@@ -187,23 +192,28 @@ pub(crate) fn native_runner() -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// The lifted runner for `cases_c` (the generated case functions).
-pub(crate) fn lifted_runner(cases_c: &str) -> Result<PathBuf, String> {
+/// The lifted runner for `cases_c` (the generated case functions), built
+/// under `root` (default `target/difftest`).
+pub(crate) fn lifted_runner(cases_c: &str, root: Option<&Path>) -> Result<PathBuf, String> {
     let (h, m) = (harness("difftest.h"), harness("lifted_main.c"));
     let (gh, stub) = (
         runtime("include/uc2rt/guest.h"),
         runtime("stub/stub_runtime.c"),
     );
     let flags = GENERATED_C_FLAGS.join(" ");
-    let d = dir_for(&[
-        b"lifted",
-        flags.as_bytes(),
-        cases_c.as_bytes(),
-        &read(&h)?,
-        &read(&m)?,
-        &read(&gh)?,
-        &read(&stub)?,
-    ])?;
+    let default_root = target_dir().join("difftest");
+    let d = dir_in(
+        root.unwrap_or(&default_root),
+        &[
+            b"lifted",
+            flags.as_bytes(),
+            cases_c.as_bytes(),
+            &read(&h)?,
+            &read(&m)?,
+            &read(&gh)?,
+            &read(&stub)?,
+        ],
+    )?;
     let out = d.join("lifted");
     if out.exists() {
         return Ok(out);

@@ -111,7 +111,7 @@ pub struct Case {
 }
 
 /// splitmix64.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
     fn from_name(name: &str) -> Rng {
@@ -121,22 +121,21 @@ impl Rng {
         });
         Rng(h)
     }
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    fn next32(&mut self) -> u32 {
+    pub(crate) fn next32(&mut self) -> u32 {
         self.next() as u32
     }
 }
 
-/// Status flags minus every flag an instruction in `code` (decoded linearly
-/// from [`CODE`]) leaves undefined.
-pub fn default_flags_mask(code: &[u8]) -> u32 {
-    let map = [
+/// The EFLAGS bits of an iced [`RflagsBits`] set (status flags and DF).
+pub(crate) fn eflags_of(rflags: u32) -> u32 {
+    [
         (RflagsBits::CF, 1u32 << 0),
         (RflagsBits::PF, 1 << 2),
         (RflagsBits::AF, 1 << 4),
@@ -144,13 +143,19 @@ pub fn default_flags_mask(code: &[u8]) -> u32 {
         (RflagsBits::SF, 1 << 7),
         (RflagsBits::DF, 1 << 10),
         (RflagsBits::OF, 1 << 11),
-    ];
+    ]
+    .iter()
+    .filter(|(b, _)| rflags & b != 0)
+    .fold(0, |m, (_, e)| m | e)
+}
+
+/// Status flags minus every flag an instruction in `code` (decoded linearly
+/// from [`CODE`]) leaves undefined.
+pub fn default_flags_mask(code: &[u8]) -> u32 {
     let undefined = Decoder::with_ip(32, code, CODE as u64, DecoderOptions::NONE)
         .into_iter()
         .fold(0, |u, i| u | i.rflags_undefined());
-    map.iter()
-        .filter(|(b, _)| undefined & b != 0)
-        .fold(STATUS_FLAGS, |m, (_, e)| m & !e)
+    STATUS_FLAGS & !eflags_of(undefined)
 }
 
 /// A case for raw `code` with the default initial state: GPRs, status flags
