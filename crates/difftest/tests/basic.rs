@@ -1,4 +1,6 @@
-use difftest::{Case, RunOpts, case_from_asm, native_available, run_cases, run_cases_with};
+use difftest::{
+    Case, RunOpts, case_from_asm, native_available, run_cases, run_cases_stats, run_cases_with,
+};
 use iced_x86::code_asm::*;
 
 /// Skips (passing, with a printed reason) only when `clang -m32` cannot link.
@@ -146,4 +148,59 @@ fn x87_and_sse_state_round_trips() {
     c.init.set_fcw(0x037F);
     c.init.set_mxcsr(0x7FA0);
     assert_no_mismatches(&[c]);
+}
+
+#[test]
+fn native_fault_fails_unless_expected() {
+    require_native!();
+    // Guest address 0 is unmapped natively and PROT_NONE in the lifted
+    // runner's reservation, so both sides fault on this load.
+    let fault = case_from_asm("mov eax, [0]", |a| a.mov(eax, dword_ptr(0u32)));
+    let m = run_cases(std::slice::from_ref(&fault));
+    assert_eq!(m.len(), 1, "{m:#?}");
+    assert_eq!(m[0].field, "native status");
+    assert!(m[0].native.contains("SIGSEGV"), "{:#?}", m[0]);
+
+    let expected = Case {
+        expect_fault: true,
+        ..fault
+    };
+    assert_no_mismatches(&[expected]);
+
+    // An expected fault that does not happen is a mismatch too.
+    let no_fault = Case {
+        expect_fault: true,
+        ..case_from_asm("nop (fault expected)", |a| a.nop())
+    };
+    let m = run_cases(&[no_fault]);
+    assert_eq!(m.len(), 1, "{m:#?}");
+    assert_eq!(m[0].field, "native status");
+}
+
+#[test]
+fn fcw_reserved_bits_are_normalized() {
+    require_native!();
+    let mut c = case_from_asm("nop (FCW 0x003F)", |a| a.nop());
+    c.init.set_fcw(0x003F);
+    assert_no_mismatches(&[c]);
+}
+
+#[test]
+fn twenty_thousand_cases_in_one_call() {
+    require_native!();
+    let cases: Vec<Case> = (0..20_000)
+        .map(|k| case_from_asm(&format!("nop {k}"), |a| a.nop()))
+        .collect();
+    let t = std::time::Instant::now();
+    let (m, stats) = run_cases_stats(&cases, &RunOpts::default());
+    eprintln!("20000 cases: {:?}, {stats:?}", t.elapsed());
+    assert!(
+        m.is_empty(),
+        "{} mismatches, first: {:#?}",
+        m.len(),
+        m.first()
+    );
+    const LIMIT: u64 = 50 << 20;
+    assert!(stats.native_result_bytes < LIMIT, "{stats:?}");
+    assert!(stats.lifted_result_bytes < LIMIT, "{stats:?}");
 }

@@ -26,6 +26,8 @@ typedef struct GuestContext {
   uint8_t cf, pf, af, zf, sf, of, df;
   uint32_t eflags_rest;          /* non-status EFLAGS bits for pushfd/popfd */
   long double st[8]; uint32_t ftop; uint16_t fcw, fsw, ftw;   /* ST(i) = st[(ftop+i)&7] */
+  /* ftw: FXSAVE abridged tag byte: bit p = 1 <=> physical x87 register p is
+   * non-empty (MMX write: 0xFF; emms: 0x00). */
   uc2_xmm xmm[8]; uint32_t mxcsr;
   uint64_t mm[8];
   uint32_t fs_base;

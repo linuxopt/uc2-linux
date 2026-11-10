@@ -3,6 +3,7 @@
 
 use iced_x86::code_asm::CodeAssembler;
 use iced_x86::{Decoder, DecoderOptions, IcedError, RflagsBits};
+use std::collections::BTreeMap;
 
 /// Data page (64 KiB), filled with a deterministic pattern by the runners.
 pub const DATA: u32 = 0x0010_0000;
@@ -89,6 +90,9 @@ pub struct Case {
     pub flags_mask: u32,
     /// Allowed distance in units in the last place for ST(i); 0 = bit-exact.
     pub fp_ulps: u32,
+    /// The code is expected to fault natively; the lifted run must then end
+    /// with the same status. Without it, a native fault is a mismatch.
+    pub expect_fault: bool,
 }
 
 /// splitmix64.
@@ -163,6 +167,7 @@ pub fn case_from_bytes(name: &str, code: Vec<u8>) -> Case {
         init,
         mem: Vec::new(),
         fp_ulps: 0,
+        expect_fault: false,
     }
 }
 
@@ -188,8 +193,14 @@ fn put32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
+/// FCW as the hardware reads it back: bit 6 set, bits 13–15 clear.
+pub(crate) fn normalize_fcw(fcw: u16) -> u16 {
+    (fcw & 0x1F3F) | 0x40
+}
+
 /// The case file both runners read. EFLAGS are sanitized to the status bits
-/// and DF, plus bit 1.
+/// and DF, plus bit 1; FCW is normalized ([`normalize_fcw`]), so both
+/// runners start from the value the hardware would hold.
 pub(crate) fn encode_cases(cases: &[Case]) -> Vec<u8> {
     let mut out = b"UC2DTC01".to_vec();
     put32(&mut out, cases.len() as u32);
@@ -203,7 +214,9 @@ pub(crate) fn encode_cases(cases: &[Case]) -> Vec<u8> {
             put32(&mut out, r);
         }
         put32(&mut out, (c.init.eflags & STATUS_FLAGS) | 0x2);
-        out.extend_from_slice(&c.init.fx);
+        let mut init = c.init.clone();
+        init.set_fcw(normalize_fcw(init.fcw()));
+        out.extend_from_slice(&init.fx);
         put32(&mut out, c.code.len() as u32);
         out.extend_from_slice(&c.code);
         put32(&mut out, c.mem.len() as u32);
@@ -228,8 +241,8 @@ pub(crate) struct Outcome {
     /// 0 ok, 0x100 + signal, 0x200 + exit code.
     pub status: u32,
     pub cpu: CpuState,
-    pub data: Vec<u8>,
-    pub stack: Vec<u8>,
+    /// Changed data/stack dwords: address → (initial, final), ascending.
+    pub mem: BTreeMap<u32, (u32, u32)>,
 }
 
 /// Parses a result file; `None` if it is malformed or not for `n` cases.
@@ -256,13 +269,21 @@ pub(crate) fn decode_results(bytes: &[u8], n: usize) -> Option<Vec<Outcome>> {
         }
         let eflags = u32_at(take(4)?);
         let fx: [u8; 512] = take(512)?.try_into().unwrap();
-        let data = take(PAGE as usize)?.to_vec();
-        let stack = take(PAGE as usize)?.to_vec();
+        let ndiff = u32_at(take(4)?) as usize;
+        if ndiff > 2 * PAGE as usize / 4 {
+            return None;
+        }
+        let mut mem = BTreeMap::new();
+        for _ in 0..ndiff {
+            let addr = u32_at(take(4)?);
+            let before = u32_at(take(4)?);
+            let after = u32_at(take(4)?);
+            mem.insert(addr, (before, after));
+        }
         out.push(Outcome {
             status,
             cpu: CpuState { regs, eflags, fx },
-            data,
-            stack,
+            mem,
         });
     }
     (at == bytes.len()).then_some(out)

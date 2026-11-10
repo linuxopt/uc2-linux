@@ -10,17 +10,22 @@
  * Result file:
  *   "UC2DTR01", u32 ncases, then per case:
  *   u32 status (DT_OK, DT_SIGNAL+signo, DT_EXIT+code), u32 regs[8],
- *   u32 eflags, u8 fx[512], u8 data[DT_PAGE], u8 stack[DT_PAGE].
- *   Fields after status are zero unless status == DT_OK. */
+ *   u32 eflags, u8 fx[512], u32 ndiff, then ndiff x (u32 addr, u32 before,
+ *   u32 after): every aligned dword of the data and stack pages whose final
+ *   value differs from its initial one (pattern + overrides), in address
+ *   order. Fields after status are zero (ndiff 0) unless status == DT_OK. */
 #ifndef UC2_DIFFTEST_H
 #define UC2_DIFFTEST_H
 
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -54,11 +59,24 @@ typedef struct {
 } dt_case;
 
 typedef struct {
+  uint32_t addr, before, after;
+} dt_diff;
+
+#define DT_MAX_DIFFS (2u * DT_PAGE / 4u)
+
+typedef struct {
   uint32_t status;
   dt_cpu cpu;
+  uint32_t ndiff;
+  dt_diff diffs[DT_MAX_DIFFS];
+} dt_result;
+
+/* Initial contents of the data and stack pages, kept by the child to diff
+ * against after the run. */
+typedef struct {
   uint8_t data[DT_PAGE];
   uint8_t stack[DT_PAGE];
-} dt_result;
+} dt_snapshot;
 
 static inline void dt_die(const char *what) {
   perror(what);
@@ -136,9 +154,11 @@ static inline uint8_t dt_pattern(uint32_t page, uint32_t off) {
 }
 
 /* Fills data/stack (host pointers to the guest pages) with the pattern,
- * applies the case's memory overrides, copies the code to `code`. The
- * case writer guarantees every override lies within data or stack. */
-static inline void dt_setup_memory(uint8_t *data, uint8_t *stack, uint8_t *code, const dt_case *c) {
+ * applies the case's memory overrides, copies the code to `code`, and
+ * records the initial pages in `snap`. The case writer guarantees every
+ * override lies within data or stack. */
+static inline void dt_setup_memory(uint8_t *data, uint8_t *stack, uint8_t *code, const dt_case *c,
+                                   dt_snapshot *snap) {
   for (uint32_t i = 0; i < DT_PAGE; i++) {
     data[i] = dt_pattern(DT_DATA, i);
     stack[i] = dt_pattern(DT_STACK, i);
@@ -149,6 +169,26 @@ static inline void dt_setup_memory(uint8_t *data, uint8_t *stack, uint8_t *code,
     memcpy(dst, mm->bytes, mm->len);
   }
   memcpy(code, c->code, c->code_len);
+  memcpy(snap->data, data, DT_PAGE);
+  memcpy(snap->stack, stack, DT_PAGE);
+}
+
+static inline void dt_diff_page(dt_result *r, uint32_t base, const uint8_t *now, const uint8_t *init) {
+  for (uint32_t off = 0; off < DT_PAGE; off += 4) {
+    if (memcmp(now + off, init + off, 4) == 0) continue;
+    dt_diff *d = &r->diffs[r->ndiff++];
+    d->addr = base + off;
+    memcpy(&d->before, init + off, 4);
+    memcpy(&d->after, now + off, 4);
+  }
+}
+
+/* Records every changed dword of the data and stack pages in r->diffs. */
+static inline void dt_record_diffs(dt_result *r, const uint8_t *data, const uint8_t *stack,
+                                   const dt_snapshot *snap) {
+  r->ndiff = 0;
+  dt_diff_page(r, DT_DATA, data, snap->data);
+  dt_diff_page(r, DT_STACK, stack, snap->stack);
 }
 
 /* Runs one case in the child; fills r->cpu (status is set by the driver). */
@@ -156,7 +196,8 @@ typedef void (*dt_run_fn)(const dt_case *c, uint32_t index, dt_result *r);
 
 /* main() of both runners: argv[1] = case file, argv[2] = result file. Each
  * case runs in a forked child (so a crash or hang affects only that case)
- * that writes its result into a shared page. */
+ * that writes its result into a shared mapping. The child never dumps
+ * core: expected crashes must not flood the system's core dump store. */
 static inline int dt_main(int argc, char **argv, dt_run_fn run) {
   if (argc != 3) {
     fprintf(stderr, "usage: %s CASES RESULTS\n", argv[0]);
@@ -171,12 +212,16 @@ static inline int dt_main(int argc, char **argv, dt_run_fn run) {
   dt_write(out, "UC2DTR01", 8);
   dt_write32(out, n);
   for (uint32_t k = 0; k < n; k++) {
-    memset(shared, 0, sizeof *shared);
+    /* Only the header: the diff array is bounded by ndiff. */
+    memset(shared, 0, offsetof(dt_result, diffs));
     fflush(stdout);
     fflush(stderr);
     pid_t pid = fork();
     if (pid < 0) dt_die("fork");
     if (pid == 0) {
+      struct rlimit no_core = {0, 0};
+      if (setrlimit(RLIMIT_CORE, &no_core) != 0) dt_die("setrlimit");
+      if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) dt_die("prctl");
       alarm(DT_TIMEOUT_S);
       run(&cs[k], k, shared);
       _exit(0);
@@ -186,13 +231,17 @@ static inline int dt_main(int argc, char **argv, dt_run_fn run) {
     uint32_t status = WIFSIGNALED(st) ? DT_SIGNAL + (uint32_t)WTERMSIG(st)
                       : WEXITSTATUS(st) ? DT_EXIT + (uint32_t)WEXITSTATUS(st)
                                         : DT_OK;
-    if (status != DT_OK) memset(shared, 0, sizeof *shared);
+    if (status != DT_OK) memset(shared, 0, offsetof(dt_result, diffs));
     dt_write32(out, status);
     for (int i = 0; i < 8; i++) dt_write32(out, shared->cpu.regs[i]);
     dt_write32(out, shared->cpu.eflags);
     dt_write(out, shared->cpu.fx, 512);
-    dt_write(out, shared->data, DT_PAGE);
-    dt_write(out, shared->stack, DT_PAGE);
+    dt_write32(out, shared->ndiff);
+    for (uint32_t d = 0; d < shared->ndiff; d++) {
+      dt_write32(out, shared->diffs[d].addr);
+      dt_write32(out, shared->diffs[d].before);
+      dt_write32(out, shared->diffs[d].after);
+    }
   }
   if (fclose(out) != 0) dt_die("close results");
   return 0;

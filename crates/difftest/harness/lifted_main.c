@@ -10,7 +10,8 @@
  *     is non-empty); ctx->ftw holds exactly that byte (upper 8 bits zero)
  *     and is written back unchanged in encoding.
  *   ST(i): bytes 32+16i (10 significant bytes) in logical order;
- *     ctx->st[(ftop + i) & 7] = ST(i), copied into a zeroed long double.
+ *     ctx->st[(ftop + i) & 7] = ST(i), as bytes into a zeroed long double
+ *     (never through the host x87).
  *   MMp (physical p) = low 8 bytes of the ST((p - ftop) & 7) slot; loaded
  *     into ctx->mm[p], not written back (x87/MMX aliasing is not modeled yet).
  *   MXCSR: byte 24; XMMi: bytes 160+16i.
@@ -32,11 +33,13 @@ static void load_ctx(GuestContext *ctx, const dt_cpu *c) {
   ctx->ftw = fx[4];
   ctx->ftop = (ctx->fsw >> 11) & 7;
   for (uint32_t i = 0; i < 8; i++) {
+    /* Bytes only: a long double assignment would go through the host x87
+     * (fldt/fstpt) and could raise or record FP exceptions. */
     const uint8_t *slot = fx + 32 + 16 * i;
-    long double v = 0;
-    memcpy(&v, slot, 10);
-    ctx->st[(ctx->ftop + i) & 7] = v;
-    memcpy(&ctx->mm[(ctx->ftop + i) & 7], slot, 8);
+    uint32_t p = (ctx->ftop + i) & 7;
+    memset(&ctx->st[p], 0, sizeof ctx->st[p]);
+    memcpy(&ctx->st[p], slot, 10);
+    memcpy(&ctx->mm[p], slot, 8);
   }
   memcpy(&ctx->mxcsr, fx + 24, 4);
   for (int i = 0; i < 8; i++) memcpy(&ctx->xmm[i], fx + 160 + 16 * i, 16);
@@ -66,15 +69,15 @@ static void run(const dt_case *c, uint32_t index, dt_result *r) {
     _exit(3);
   }
   uint8_t *data = uc2_mem + DT_DATA, *stack = uc2_mem + DT_STACK, *code = uc2_mem + DT_CODE;
-  dt_setup_memory(data, stack, code, c);
+  static dt_snapshot snap;
+  dt_setup_memory(data, stack, code, c, &snap);
   static GuestContext ctx;
   load_ctx(&ctx, &c->cpu);
   uc2_set_host_fcw(ctx.fcw);
   uc2_set_host_mxcsr(ctx.mxcsr);
   uc2dt_case_fns[index](&ctx);
   store_ctx(&r->cpu, &ctx, &c->cpu);
-  memcpy(r->data, data, DT_PAGE);
-  memcpy(r->stack, stack, DT_PAGE);
+  dt_record_diffs(r, data, stack, &snap);
 }
 
 int main(int argc, char **argv) {

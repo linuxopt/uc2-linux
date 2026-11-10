@@ -35,7 +35,8 @@ static void run(const dt_case *c, uint32_t index, dt_result *r) {
     fprintf(stderr, "difftest: code too long\n");
     _exit(3);
   }
-  dt_setup_memory(data, stack, code, c);
+  static dt_snapshot snap;
+  dt_setup_memory(data, stack, code, c, &snap);
   /* jmp rel32 to the exit stub. */
   uint32_t at = DT_CODE + c->code_len;
   int32_t rel = (int32_t)((uint32_t)(uintptr_t)&uc2dt_exit - (at + 5));
@@ -52,8 +53,7 @@ static void run(const dt_case *c, uint32_t index, dt_result *r) {
   memcpy(r->cpu.regs, uc2dt_out_regs, sizeof r->cpu.regs);
   r->cpu.eflags = uc2dt_out_eflags;
   memcpy(r->cpu.fx, uc2dt_out_fx, 512);
-  memcpy(r->data, data, DT_PAGE);
-  memcpy(r->stack, stack, DT_PAGE);
+  dt_record_diffs(r, data, stack, &snap);
 }
 
 int main(int argc, char **argv) {

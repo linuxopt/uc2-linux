@@ -1,6 +1,7 @@
 //! Comparing native and lifted outcomes.
 
-use crate::case::{Case, DATA, Outcome, STACK};
+use crate::case::{Case, Outcome};
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// One differing field of one case.
@@ -8,7 +9,8 @@ use std::fmt;
 pub struct Mismatch {
     pub case: String,
     /// `EAX`, `EFLAGS.ZF`, `mem[0x00108004]`, `ST(0)`, `XMM1`, `MXCSR.flags`,
-    /// `FTOP`, `FSW.C1`, `FTW`, `FCW`, `MXCSR.control`, `status`, `mem`.
+    /// `FTOP`, `FSW.C1`, `FTW`, `FCW`, `MXCSR.control`, `status`,
+    /// `native status`, `mem`.
     pub field: String,
     pub native: String,
     pub lifted: String,
@@ -111,16 +113,27 @@ pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) ->
         case: &c.name,
         v: Vec::new(),
     };
+    let mut lifted_status = status_text(l.status);
+    if let Some(note) = note.filter(|_| l.status != 0) {
+        lifted_status = format!("{lifted_status}; {note}");
+    }
+    // A native fault is a broken case unless the case expects it, and an
+    // expected fault that does not happen is one too.
+    if (n.status != 0) != c.expect_fault {
+        let native = if c.expect_fault {
+            "ok (the case expects a fault)".to_string()
+        } else {
+            status_text(n.status)
+        };
+        o.push("native status", native, lifted_status);
+        return o.v;
+    }
     if n.status != l.status {
-        let mut lifted = status_text(l.status);
-        if let Some(note) = note {
-            lifted = format!("{lifted}; {note}");
-        }
-        o.push("status", status_text(n.status), lifted);
+        o.push("status", status_text(n.status), lifted_status);
         return o.v;
     }
     if n.status != 0 {
-        // Both failed the same way: nothing else to compare.
+        // The expected fault, on both sides: nothing else to compare.
         return o.v;
     }
 
@@ -175,23 +188,24 @@ pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) ->
         show,
     );
 
-    // Memory, by aligned dword.
+    // Memory: the changed dwords of either side; a dword one side did not
+    // change still holds its initial value there.
     let mut differing = 0usize;
-    for (base, na, la) in [(DATA, &n.data, &l.data), (STACK, &n.stack, &l.stack)] {
-        for (k, (wn, wl)) in na.chunks(4).zip(la.chunks(4)).enumerate() {
-            if wn == wl {
-                continue;
-            }
-            differing += 1;
-            if differing <= MEM_REPORT_LIMIT {
-                let word =
-                    |w: &[u8]| format!("{:#010x}", u32::from_le_bytes(w.try_into().unwrap()));
-                o.push(
-                    format!("mem[{:#010x}]", base + 4 * k as u32),
-                    word(wn),
-                    word(wl),
-                );
-            }
+    let addrs: BTreeSet<u32> = n.mem.keys().chain(l.mem.keys()).copied().collect();
+    for a in addrs {
+        let (nd, ld) = (n.mem.get(&a), l.mem.get(&a));
+        let init = nd.or(ld).map(|&(before, _)| before).unwrap_or_default();
+        let (wn, wl) = (nd.map_or(init, |d| d.1), ld.map_or(init, |d| d.1));
+        if wn == wl {
+            continue;
+        }
+        differing += 1;
+        if differing <= MEM_REPORT_LIMIT {
+            o.push(
+                format!("mem[{a:#010x}]"),
+                format!("{wn:#010x}"),
+                format!("{wl:#010x}"),
+            );
         }
     }
     if differing > MEM_REPORT_LIMIT {
@@ -207,6 +221,53 @@ pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::case::{CpuState, case_from_bytes};
+    use std::collections::BTreeMap;
+
+    fn outcome(mem: &[(u32, u32, u32)]) -> Outcome {
+        Outcome {
+            status: 0,
+            cpu: CpuState {
+                regs: [0; 8],
+                eflags: 0,
+                fx: [0; 512],
+            },
+            mem: mem
+                .iter()
+                .map(|&(a, b, f)| (a, (b, f)))
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    #[test]
+    fn sparse_memory_compares_against_the_initial_value() {
+        let c = case_from_bytes("m", vec![0x90]);
+        // Same change on both sides: no mismatch.
+        let both = outcome(&[(0x0010_8000, 1, 2)]);
+        assert!(compare(&c, &both, &both, None).is_empty());
+        // Native changed a word the lifted run left at its initial value.
+        let m = compare(&c, &both, &outcome(&[]), None);
+        assert_eq!(m.len(), 1);
+        assert_eq!(
+            (
+                m[0].field.as_str(),
+                m[0].native.as_str(),
+                m[0].lifted.as_str()
+            ),
+            ("mem[0x00108000]", "0x00000002", "0x00000001")
+        );
+        // And the other way round.
+        let m = compare(&c, &outcome(&[]), &outcome(&[(0x0020_EFFC, 7, 9)]), None);
+        assert_eq!(m.len(), 1);
+        assert_eq!(
+            (
+                m[0].field.as_str(),
+                m[0].native.as_str(),
+                m[0].lifted.as_str()
+            ),
+            ("mem[0x0020effc]", "0x00000007", "0x00000009")
+        );
+    }
 
     fn ext(sign: bool, exp: u16, mant: u64) -> [u8; 10] {
         let mut v = [0u8; 10];

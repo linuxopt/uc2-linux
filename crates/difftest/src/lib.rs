@@ -4,8 +4,11 @@
 //! memory. [`run_cases`] runs every case twice — natively in a `-m32`
 //! process (`harness/native32.c`, `harness/native32_tramp.S`) and as C from
 //! the lifter in a 64-bit process (`harness/lifted_main.c`) — and compares
-//! GPRs, `EFLAGS & flags_mask`, the data and stack pages, x87 (FCW, TOP,
-//! C0–C3, tag byte, non-empty ST(i)), XMM0–7 and MXCSR.
+//! GPRs, `EFLAGS & flags_mask`, the data and stack pages (the runners report
+//! only changed dwords), x87 (FCW, TOP, C0–C3, tag byte, non-empty ST(i)),
+//! XMM0–7 and MXCSR. A native fault fails the case unless
+//! [`Case::expect_fault`] is set, in which case the lifted run must fault
+//! the same way.
 //!
 //! Layout: data page [`DATA`], stack page [`STACK`] (64 KiB each, patterned),
 //! code at [`CODE`]. All cases share the code address; each case is lifted
@@ -102,8 +105,21 @@ fn spawn(bin: &Path, cases: &Path, results: &Path) -> std::io::Result<std::proce
 /// Panics if a runner cannot be built or run — a harness or lifter bug, not
 /// a mismatch.
 pub fn run_cases_with(cases: &[Case], opts: &RunOpts) -> Vec<Mismatch> {
+    run_cases_stats(cases, opts).0
+}
+
+/// Sizes of the files one [`run_cases_stats`] call exchanged with the runners.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunStats {
+    pub case_file_bytes: u64,
+    pub native_result_bytes: u64,
+    pub lifted_result_bytes: u64,
+}
+
+/// [`run_cases_with`], also reporting file sizes.
+pub fn run_cases_stats(cases: &[Case], opts: &RunOpts) -> (Vec<Mismatch>, RunStats) {
     if cases.is_empty() {
-        return Vec::new();
+        return (Vec::new(), RunStats::default());
     }
     let native = compile::native_runner().unwrap_or_else(|e| panic!("{e}"));
     let (cases_c, notes) = generate_c(cases);
@@ -116,7 +132,13 @@ pub fn run_cases_with(cases: &[Case], opts: &RunOpts) -> Vec<Mismatch> {
         dir.join(format!("{tag}.native")),
         dir.join(format!("{tag}.lifted")),
     );
-    compile::write_atomic(&input, &case::encode_cases(cases)).unwrap_or_else(|e| panic!("{e}"));
+    let encoded = case::encode_cases(cases);
+    compile::write_atomic(&input, &encoded).unwrap_or_else(|e| panic!("{e}"));
+    let mut stats = RunStats {
+        case_file_bytes: encoded.len() as u64,
+        ..RunStats::default()
+    };
+    drop(encoded);
     let nchild = spawn(&native, &input, &nres);
     let lchild = spawn(&lifted, &input, &lres);
     wait("native", nchild);
@@ -124,19 +146,23 @@ pub fn run_cases_with(cases: &[Case], opts: &RunOpts) -> Vec<Mismatch> {
     let load = |p: &Path, what: &str| {
         let bytes = std::fs::read(p).unwrap_or_else(|e| panic!("cannot read {what} results: {e}"));
         let _ = std::fs::remove_file(p);
-        case::decode_results(&bytes, cases.len())
-            .unwrap_or_else(|| panic!("malformed {what} result file"))
+        let outcomes = case::decode_results(&bytes, cases.len())
+            .unwrap_or_else(|| panic!("malformed {what} result file"));
+        (outcomes, bytes.len() as u64)
     };
-    let n = load(&nres, "native");
-    let mut l = load(&lres, "lifted");
+    let (n, nbytes) = load(&nres, "native");
+    let (mut l, lbytes) = load(&lres, "lifted");
+    stats.native_result_bytes = nbytes;
+    stats.lifted_result_bytes = lbytes;
     let _ = std::fs::remove_file(&input);
 
     if let Some((k, r)) = opts.corrupt_lifted_reg {
         l[k].cpu.regs[r] ^= 1;
     }
-    cases
+    let m = cases
         .iter()
         .enumerate()
         .flat_map(|(k, c)| compare::compare(c, &n[k], &l[k], notes[k].as_deref()))
-        .collect()
+        .collect();
+    (m, stats)
 }
