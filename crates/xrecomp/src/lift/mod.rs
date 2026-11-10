@@ -61,6 +61,11 @@ pub struct LiftCtx<'a> {
     pub profile: Option<&'a Profile>,
     /// Check popped return addresses against the expected ones.
     pub check_ret: bool,
+    /// Flags live on entry to each function of the program
+    /// ([`liveness::entry_live_ins`]), for `TailCall`s. `None`, or a target
+    /// missing from the map, leaves every flag live at a tail call.
+    /// [`crate::emit::emit`] computes it when `None`.
+    pub entry_live: Option<&'a BTreeMap<u32, Flags>>,
     /// Unsupported instructions emitted as `uc2_unimpl`, by mnemonic, plus
     /// "call to unknown function" (direct calls and tail calls to targets
     /// that are not functions of the program), "kernel slot" and "halt".
@@ -75,13 +80,19 @@ pub enum LiftError {
     MissingBlock { from: u32, to: u32 },
 }
 
+/// Whether the profile marks the function at `start` `flags_live_out`.
+pub fn flags_live_out(profile: Option<&Profile>, start: u32) -> bool {
+    profile
+        .and_then(|pr| pr.functions.get(&start))
+        .is_some_and(|fi| fi.flags_live_out)
+}
+
 /// C text of `void f_%08x(GuestContext *ctx)` for `f`. Status flags are live
-/// at function exits iff the profile marks the function `flags_live_out`.
+/// at function exits iff the profile marks the function `flags_live_out`;
+/// at a tail call, what is live is the target's entry live-in
+/// ([`LiftCtx::entry_live`]).
 pub fn lift_function(p: &Program, f: &Function, cx: &LiftCtx) -> Result<String, LiftError> {
-    let live_out = cx
-        .profile
-        .and_then(|pr| pr.functions.get(&f.start))
-        .is_some_and(|fi| fi.flags_live_out);
+    let live_out = flags_live_out(cx.profile, f.start);
     emit_function(f, &format!("f_{:08x}", f.start), live_out, Some(p), cx)
 }
 
@@ -115,7 +126,8 @@ fn emit_function(
         .blocks
         .get(&f.start)
         .ok_or(LiftError::NoEntryBlock(f.start))?;
-    let live = liveness::analyze(f, live_out);
+    let entry_live = |t: u32| cx.entry_live.and_then(|m| m.get(&t).copied());
+    let live = liveness::analyze_with(f, live_out, &entry_live);
     let order: Vec<&Block> = std::iter::once(entry)
         .chain(f.blocks.values().filter(|b| b.start != f.start))
         .collect();

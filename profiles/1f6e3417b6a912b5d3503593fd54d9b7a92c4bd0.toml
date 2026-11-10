@@ -7,3 +7,15 @@ extra_entries = []
 exclude_functions = [0x000464a0, 0x00100af0]
 
 [functions]
+# CRT x87 load helper (`_fload`, double at [edx]): returns ZF=1 for a
+# NaN/infinity exponent (cmp at 0x2b7ce5, `test eax,0` at 0x2b7d17); the
+# caller at 0x2b385e branches on ZF right after the call (R55).
+[functions."0x002b7cdd"]
+name = "crt_fload"
+flags_live_out = true
+
+# The same helper with the double as a stack argument ([esp+4]); it returns
+# its NaN/infinity test in ZF the same way (cmp at 0x2b7d29) (R55).
+[functions."0x002b7d20"]
+name = "crt_fload_arg"
+flags_live_out = true

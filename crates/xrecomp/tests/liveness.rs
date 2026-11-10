@@ -289,3 +289,74 @@ fn rcl_always_reads_cf() {
     assert!(!l.live_after(addr_of(&f, Rcl, 0)).contains(Flags::CF));
     assert!(!l.live_after(addr_of(&f, Rcr, 0)).contains(Flags::CF));
 }
+
+/// Tail calls use the target's entry live-in from the program-wide fixed
+/// point (R55):
+///   entry: call G1; call G2; call G4; call G3; cmp eax,ebx; jmp G4
+///   G1: jne L; inc eax; L: ret        (ZF live on entry)
+///   G2: cmp eax,ebx; jmp G3           (G3 reads no flag: cmp is dead)
+///   G3: ret
+///   G4: jmp G1                        (ZF live through the tail call)
+#[test]
+fn tail_call_uses_target_entry_live_in() {
+    use iced_x86::Mnemonic::Cmp;
+    use xrecomp::liveness::{analyze_with, entry_live_ins};
+    let mut a = CodeAssembler::new(32).unwrap();
+    let mut g: Vec<CodeLabel> = (0..4).map(|_| a.create_label()).collect();
+    let mut l = a.create_label();
+    a.call(g[0]).unwrap();
+    a.call(g[1]).unwrap();
+    a.call(g[3]).unwrap();
+    a.call(g[2]).unwrap();
+    a.cmp(eax, ebx).unwrap();
+    a.jmp(g[3]).unwrap();
+    a.set_label(&mut g[0]).unwrap();
+    a.jne(l).unwrap();
+    a.inc(eax).unwrap();
+    a.set_label(&mut l).unwrap();
+    a.ret().unwrap();
+    a.set_label(&mut g[1]).unwrap();
+    a.cmp(eax, ebx).unwrap();
+    a.jmp(g[2]).unwrap();
+    a.set_label(&mut g[2]).unwrap();
+    a.ret().unwrap();
+    a.set_label(&mut g[3]).unwrap();
+    a.jmp(g[0]).unwrap();
+    let r = a
+        .assemble_options(
+            CODE as u64,
+            iced_x86::BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
+        )
+        .unwrap();
+    let ip: Vec<u32> = g.iter().map(|x| r.label_ip(x).unwrap() as u32).collect();
+    let img = TestImage {
+        code: vec![(CODE, r.inner.code_buffer)],
+        data: vec![],
+        entry: CODE,
+    };
+    let p = discover(&img, &[], &[]);
+    assert_eq!(
+        p.functions.keys().copied().collect::<Vec<_>>(),
+        vec![CODE, ip[0], ip[1], ip[2], ip[3]]
+    );
+    let live = entry_live_ins(&p, &|_| false);
+    assert!(live[&ip[0]].contains(Flags::ZF), "{:?}", live[&ip[0]]);
+    assert!(live[&ip[3]].contains(Flags::ZF), "transitive through G4");
+    assert!(!live[&ip[1]].intersects(Flags::ALL_STATUS));
+    assert!(!live[&ip[2]].intersects(Flags::ALL_STATUS));
+    assert!(!live[&CODE].intersects(Flags::ALL_STATUS));
+
+    let get = |t: u32| live.get(&t).copied();
+    let e = &p.functions[&CODE];
+    let le = analyze_with(e, false, &get);
+    assert!(le.live_after(addr_of(e, Cmp, 0)).contains(Flags::ZF));
+    let g2 = &p.functions[&ip[1]];
+    let l2 = analyze_with(g2, false, &get);
+    assert!(
+        !l2.live_after(addr_of(g2, Cmp, 0))
+            .intersects(Flags::ALL_STATUS)
+    );
+    // Without the target's live-in a tail call keeps every flag.
+    let l2 = analyze(g2, false);
+    assert_eq!(l2.live_after(addr_of(g2, Cmp, 0)), Flags::ALL);
+}

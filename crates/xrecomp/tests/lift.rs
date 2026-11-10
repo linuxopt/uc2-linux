@@ -124,3 +124,45 @@ fn labels_only_for_goto_targets() {
     let c = lift_snippet(&code, VA).unwrap();
     assert!(!c.contains("L_"), "{c}");
 }
+
+/// C1 (R55): `cmp eax,ebx` falling through into another function whose
+/// entry reads ZF materialises ZF before the tail call.
+///   F: call G; cmp eax,ebx   (falls into G)
+///   G: mov esi,eax; jne L; inc eax; L: ret
+#[test]
+fn fallthrough_tail_call_keeps_flags_the_target_reads() {
+    use xrecomp::liveness::entry_live_ins;
+    let code = asm(|a| {
+        let mut g = a.create_label();
+        let mut l = a.create_label();
+        a.call(g).unwrap();
+        a.db(&[0x3B, 0xC3]).unwrap(); // cmp eax, ebx
+        a.set_label(&mut g).unwrap();
+        a.mov(esi, eax).unwrap();
+        a.jne(l).unwrap();
+        a.inc(eax).unwrap();
+        a.set_label(&mut l).unwrap();
+        a.ret().unwrap();
+    });
+    let img = TestImage {
+        code: vec![(VA, code)],
+        data: vec![],
+        entry: VA,
+    };
+    let p = discover(&img, &[], &[]);
+    let g = VA + 7;
+    assert!(p.functions.contains_key(&g));
+    let f = &p.functions[&VA];
+    let live = entry_live_ins(&p, &|_| false);
+    let lcx = LiftCtx {
+        entry_live: Some(&live),
+        ..LiftCtx::default()
+    };
+    let c = lift_function(&p, f, &lcx).unwrap();
+    let cmp = c.find("/* 00300005: cmp eax,ebx */").expect("cmp comment");
+    let call = c.find("f_00300007(ctx);\n  return;").expect("tail call");
+    assert!(
+        c[cmp..call].contains("ctx->zf ="),
+        "ZF must be materialised: {c}"
+    );
+}

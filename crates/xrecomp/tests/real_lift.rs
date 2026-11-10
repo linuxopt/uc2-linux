@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::Instant;
 use xrecomp::discover::discover_excluding;
 use xrecomp::image::{Image, XbeImage};
-use xrecomp::lift::{LiftCtx, kernel_slots_from_xbe, lift_function};
+use xrecomp::lift::{LiftCtx, flags_live_out, kernel_slots_from_xbe, lift_function};
+use xrecomp::liveness::entry_live_ins;
 use xrecomp::profile::{Profile, profiles_dir};
 
 #[test]
@@ -27,7 +28,9 @@ fn real_lift() {
         &[],
         &profile.exclude_functions,
     );
+    let entry_live = entry_live_ins(&p, &|s| flags_live_out(Some(&profile), s));
     let cx = LiftCtx {
+        entry_live: Some(&entry_live),
         kernel_thunk: img.kernel_thunk(),
         kernel_slots: kernel_slots_from_xbe(&x),
         profile: Some(&profile),

@@ -18,7 +18,8 @@
 
 use crate::GENERATED_C_FLAGS;
 use crate::discover::{Function, Program};
-use crate::lift::{LiftCtx, LiftError, lift_function, prototypes};
+use crate::lift::{LiftCtx, LiftError, flags_live_out, lift_function, prototypes};
+use crate::liveness::{Flags, entry_live_ins};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -126,12 +127,14 @@ fn is_generated(name: &str) -> bool {
 /// One thread's lifted functions and its unimplemented-instruction counts.
 type Chunk = (Vec<Result<String, EmitError>>, BTreeMap<String, u64>);
 
-/// Lifts `funcs` on all cores. Each thread has its own [`LiftCtx`]; the
+/// Lifts `funcs` on all cores with `entry_live` as every thread's
+/// [`LiftCtx::entry_live`]. Each thread has its own [`LiftCtx`]; the
 /// histograms are merged into `cx.unimpl`. Results are in input order.
 fn lift_all(
     p: &Program,
     funcs: &[&Function],
     cx: &LiftCtx,
+    entry_live: &BTreeMap<u32, Flags>,
     threads: Option<usize>,
 ) -> Result<Vec<String>, EmitError> {
     let threads = threads.unwrap_or_else(|| {
@@ -148,9 +151,10 @@ fn lift_all(
         kernel_slots: slots,
         profile,
         check_ret,
+        entry_live: _,
         unimpl: _,
     } = cx;
-    let (profile, check_ret) = (*profile, *check_ret);
+    let (profile, check_ret, entry_live) = (*profile, *check_ret, Some(entry_live));
     let results: Vec<Chunk> = std::thread::scope(|s| {
         let handles: Vec<_> = funcs
             .chunks(chunk)
@@ -161,6 +165,7 @@ fn lift_all(
                         kernel_slots: slots.clone(),
                         profile,
                         check_ret,
+                        entry_live,
                         unimpl: Default::default(),
                     };
                     let out = part
@@ -216,7 +221,15 @@ pub fn emit_with_threads(
     if shards > MAX_SHARDS {
         return Err(EmitError::TooManyShards { shards });
     }
-    let texts = lift_all(p, &funcs, cx, threads)?;
+    let computed;
+    let entry_live = match cx.entry_live {
+        Some(m) => m,
+        None => {
+            computed = entry_live_ins(p, &|s| flags_live_out(cx.profile, s));
+            &computed
+        }
+    };
+    let texts = lift_all(p, &funcs, cx, entry_live, threads)?;
 
     std::fs::create_dir_all(out).map_err(io_err(out))?;
     for e in std::fs::read_dir(out).map_err(io_err(out))? {

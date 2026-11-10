@@ -367,3 +367,31 @@ fn cli_too_many_shards_exits_1() {
     assert!(err.contains("10000 shards"), "{err}");
     assert!(!out.exists());
 }
+
+/// `emit` computes the program-wide entry live-ins itself (R55): a
+/// fall-through into a function that reads ZF keeps the `cmp`.
+#[test]
+fn emit_keeps_flags_live_into_a_tail_called_function() {
+    // F: call G; cmp eax,ebx (3B C3)   G: mov esi,eax; jne L; inc eax; L: ret
+    let code = vec![
+        0xE8, 0x02, 0x00, 0x00, 0x00, // call G (CODE+7)
+        0x3B, 0xC3, // cmp eax, ebx
+        0x89, 0xC6, // G: mov esi, eax
+        0x75, 0x01, // jne L
+        0x40, // inc eax
+        0xC3, // L: ret
+    ];
+    let img = TestImage {
+        code: vec![(CODE, code)],
+        data: vec![],
+        entry: CODE,
+    };
+    let p = discover(&img, &[], &[]);
+    assert_eq!(p.functions.len(), 2);
+    let t = tempfile::tempdir().unwrap();
+    emit(&p, &LiftCtx::default(), t.path(), 500).unwrap();
+    let s = std::fs::read_to_string(t.path().join("shard_0000.c")).unwrap();
+    let cmp = s.find("/* 00401005: cmp eax,ebx */").expect("cmp");
+    let tail = s[cmp..].find("f_00401007(ctx);").expect("tail call") + cmp;
+    assert!(s[cmp..tail].contains("ctx->zf ="), "{s}");
+}

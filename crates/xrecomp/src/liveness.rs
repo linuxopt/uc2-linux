@@ -5,18 +5,23 @@
 //! miscompilation. Every approximation here therefore errs towards "live".
 //!
 //! Rulings baked in:
-//! * DF is always live at `Ret`/`TailCall`/`IndirectJump`/`Exit` and at every
-//!   `call` (the ABI requires DF=0 there); `live_out_at_exit` controls only
-//!   the six status flags.
-//! * A `call` reads DF and kills all six status flags.
+//! * DF is always live at `Ret`/`IndirectJump`/`Exit` and at every `call`
+//!   (the ABI requires DF=0 there); `live_out_at_exit` controls only the six
+//!   status flags there.
+//! * `TailCall(T)` continues in T, so what is live there is T's entry
+//!   live-in (R55), from the program-wide fixed point [`entry_live_ins`];
+//!   a target with no known live-in has every flag live.
+//! * A `call` reads DF and kills all six status flags (the callee defines
+//!   them; a callee whose flags are outputs is `flags_live_out` in the
+//!   profile, so its own exits keep them).
 //! * `Halt` has nothing live after it.
 //! * Anything iced reports in `rflags_modified()` (written, cleared, set,
 //!   undefined) is a definition.
 //! * `rcl`/`rcr` always read CF, whatever iced reports (R26).
 
-use crate::discover::{Function, Terminator};
+use crate::discover::{Function, Program, Terminator};
 use iced_x86::{FlowControl, Instruction, OpKind, RflagsBits};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{BitAnd, BitOr, BitOrAssign, Not};
 
 /// A set of x86 flags (CF PF AF ZF SF OF DF).
@@ -160,9 +165,15 @@ fn is_may_def(i: &Instruction) -> bool {
 /// Result of [`analyze`]: the flags live immediately after each instruction.
 pub struct Liveness {
     after: BTreeMap<u32, Flags>,
+    entry: Flags,
 }
 
 impl Liveness {
+    /// Flags live on entry to the analyzed function.
+    pub fn live_in(&self) -> Flags {
+        self.entry
+    }
+
     /// Flags live immediately after the instruction at `inst_addr`.
     ///
     /// Panics if `inst_addr` is not an instruction of the analyzed function
@@ -192,19 +203,29 @@ fn successors(t: &Terminator) -> Vec<u32> {
     }
 }
 
+/// [`analyze_with`] knowing no function's entry live-in: every flag is
+/// live at a `TailCall`.
+pub fn analyze(f: &Function, live_out_at_exit: bool) -> Liveness {
+    analyze_with(f, live_out_at_exit, &|_| None)
+}
+
 /// Backward liveness fixed point over `f`. With `live_out_at_exit` the six
 /// status flags are live at function exits; DF always is (see module docs).
-pub fn analyze(f: &Function, live_out_at_exit: bool) -> Liveness {
+/// `entry_live(T)` is what is live on entry to the function at `T` (`None`:
+/// unknown, so every flag is live at `TailCall(T)`).
+pub fn analyze_with(
+    f: &Function,
+    live_out_at_exit: bool,
+    entry_live: &dyn Fn(u32) -> Option<Flags>,
+) -> Liveness {
     let exit_live = if live_out_at_exit {
         Flags::ALL
     } else {
         Flags::DF
     };
     let term_live = |t: &Terminator| match t {
-        Terminator::Ret { .. }
-        | Terminator::TailCall(_)
-        | Terminator::IndirectJump
-        | Terminator::Exit => exit_live,
+        Terminator::TailCall(t) => entry_live(*t).unwrap_or(Flags::ALL),
+        Terminator::Ret { .. } | Terminator::IndirectJump | Terminator::Exit => exit_live,
         Terminator::Halt => Flags::NONE,
         Terminator::Fallthrough(_)
         | Terminator::Jump(_)
@@ -258,5 +279,36 @@ pub fn analyze(f: &Function, live_out_at_exit: bool) -> Liveness {
     for &start in f.blocks.keys() {
         run(start, block_out(start, &live_in), Some(&mut after));
     }
-    Liveness { after }
+    let entry = live_in.get(&f.start).copied().unwrap_or(Flags::ALL);
+    Liveness { after, entry }
+}
+
+/// The flags live on entry to every function of `p`: the least fixed point
+/// of [`analyze_with`] over the tail-call graph (a function's live-in feeds
+/// the `TailCall`s to it). `live_out(F)` says whether F's status flags are
+/// live at its exits (the profile's `flags_live_out`).
+pub fn entry_live_ins(p: &Program, live_out: &dyn Fn(u32) -> bool) -> BTreeMap<u32, Flags> {
+    let mut tail_callers: HashMap<u32, BTreeSet<u32>> = HashMap::new();
+    for f in p.functions.values() {
+        for b in f.blocks.values() {
+            if let Terminator::TailCall(t) = b.term {
+                tail_callers.entry(t).or_default().insert(f.start);
+            }
+        }
+    }
+    let mut live: BTreeMap<u32, Flags> = p.functions.keys().map(|&k| (k, Flags::NONE)).collect();
+    let mut work: BTreeSet<u32> = p.functions.keys().copied().collect();
+    while let Some(s) = work.pop_first() {
+        let l = {
+            let get = |t: u32| live.get(&t).copied();
+            analyze_with(&p.functions[&s], live_out(s), &get).live_in()
+        };
+        if l != live[&s] {
+            live.insert(s, l);
+            if let Some(c) = tail_callers.get(&s) {
+                work.extend(c);
+            }
+        }
+    }
+    live
 }
