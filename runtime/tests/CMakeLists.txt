@@ -10,6 +10,19 @@ target_link_libraries(test_uc2fs PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain)
 uc2_warnings(test_uc2fs)
 add_test(NAME test_uc2fs COMMAND test_uc2fs)
 
+# Guest memory: the mem sources are compiled into the test (libuc2rt.so keeps
+# them hidden), plus the log and the uc2_mem definition.
+add_executable(test_memory test_memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/mem/guest_memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/mem/phys_alloc.cpp
+    ${CMAKE_SOURCE_DIR}/src/mem/xbe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/src/log.cpp
+    ${CMAKE_SOURCE_DIR}/src/hooks.cpp)
+target_include_directories(test_memory PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_memory PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+uc2_warnings(test_memory)
+add_test(NAME test_memory COMMAND test_memory)
+
 # uc2-run --info against a two-function stand-in for the generated game.
 add_library(fake_game SHARED fake_game.c)
 target_link_libraries(fake_game PRIVATE uc2rt)

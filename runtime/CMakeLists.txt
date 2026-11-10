@@ -59,7 +59,8 @@ endfunction()
 # The runtime library the generated game links against. Everything is hidden
 # except what carries UC2RT_API and the guest hooks (hooks.cpp, below).
 add_library(uc2rt SHARED
-    src/log.cpp src/game.cpp src/hooks.cpp)
+    src/log.cpp src/game.cpp src/hooks.cpp
+    src/mem/guest_memory.cpp src/mem/phys_alloc.cpp src/mem/xbe_loader.cpp)
 target_include_directories(uc2rt PUBLIC include PRIVATE src)
 target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod ${CMAKE_DL_LIBS})
 # Keep the Rust staticlib's symbols internal; only the hooks and UC2RT_API are exported.

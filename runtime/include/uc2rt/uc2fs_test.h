@@ -21,6 +21,19 @@ typedef struct Uc2TestFile {
  * negative errno on failure. */
 int uc2fs_test_write_image(const char *path, const Uc2TestFile *files, size_t n);
 
+typedef struct Uc2Xbe Uc2Xbe;
+typedef struct Uc2TestXbeSection {
+  const char *name;
+  uint32_t va;
+  const uint8_t *data;
+  size_t len;
+  uint32_t vsize;  /* 0 = len rounded up to a page */
+} Uc2TestXbeSection;
+
+/* Builds and parses a minimal retail XBE (base 0x10000) from `secs`; free it
+ * with uc2xbe_free. NULL on bad arguments or a parse failure. */
+Uc2Xbe *uc2xbe_test_build(const Uc2TestXbeSection *secs, size_t n, uint32_t entry);
+
 #ifdef __cplusplus
 }
 #endif
