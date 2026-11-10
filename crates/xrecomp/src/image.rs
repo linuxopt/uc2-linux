@@ -121,6 +121,7 @@ mod tests {
             code_sections: vec![".text".into()],
             extra_entries: vec![],
             exclude_functions: vec![],
+            allow: vec![],
             functions: BTreeMap::new(),
         };
         let img = XbeImage::new(&x, &p);

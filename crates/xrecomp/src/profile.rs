@@ -8,6 +8,18 @@ pub struct FuncInfo {
     pub flags_live_out: bool,
 }
 
+/// A known benign hit of a whole-program check ([`crate::checks`]).
+///
+/// TOML: `[[allow]]` tables with `check` (a [`crate::checks::CHECKS`] name),
+/// `addr` (an integer, e.g. `0x31627a`) and a non-empty `reason`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allow {
+    pub check: String,
+    pub addr: u32,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     pub name: String,
@@ -19,6 +31,8 @@ pub struct Profile {
     /// entries are not affected.
     pub exclude_functions: Vec<u32>,
     pub functions: BTreeMap<u32, FuncInfo>,
+    /// Allowlisted check hits.
+    pub allow: Vec<Allow>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +65,8 @@ struct Raw {
     exclude_functions: Vec<u32>,
     #[serde(default)]
     functions: BTreeMap<String, RawFunc>,
+    #[serde(default)]
+    allow: Vec<Allow>,
 }
 
 fn parse_addr(s: &str) -> Option<u32> {
@@ -76,6 +92,17 @@ impl Profile {
                 },
             );
         }
+        for a in &raw.allow {
+            if !crate::checks::CHECKS.contains(&a.check.as_str()) {
+                return Err(perr(format!("[[allow]] names unknown check '{}'", a.check)));
+            }
+            if a.reason.trim().is_empty() {
+                return Err(perr(format!(
+                    "[[allow]] {} {:#x} has no reason",
+                    a.check, a.addr
+                )));
+            }
+        }
         Ok(Profile {
             name: raw.name,
             xbe_sha1: raw.xbe_sha1.to_lowercase(),
@@ -83,6 +110,7 @@ impl Profile {
             extra_entries: raw.extra_entries,
             exclude_functions: raw.exclude_functions,
             functions,
+            allow: raw.allow,
         })
     }
 
@@ -153,6 +181,33 @@ flags_live_out = true
                 flags_live_out: true
             }
         );
+    }
+
+    #[test]
+    fn parses_allow_entries() {
+        let t = r#"
+name = "T"
+xbe_sha1 = "ab"
+[[allow]]
+check = "entry_flag_livein"
+addr = 0x31627a
+reason = "starts with pushfd"
+"#;
+        let p = Profile::parse(t, Path::new("x")).unwrap();
+        assert_eq!(
+            p.allow,
+            vec![Allow {
+                check: "entry_flag_livein".into(),
+                addr: 0x31627a,
+                reason: "starts with pushfd".into()
+            }]
+        );
+        let unknown = t.replace("entry_flag_livein", "no_such_check");
+        assert!(Profile::parse(&unknown, Path::new("x")).is_err());
+        let no_reason = t.replace("starts with pushfd", " ");
+        assert!(Profile::parse(&no_reason, Path::new("x")).is_err());
+        let extra = format!("{t}typo = 1\n");
+        assert!(Profile::parse(&extra, Path::new("x")).is_err());
     }
 
     #[test]

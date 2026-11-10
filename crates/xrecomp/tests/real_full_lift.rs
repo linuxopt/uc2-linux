@@ -1,9 +1,10 @@
 //! Gated on `UC2_ISO`: the M1 exit criterion. Runs `xrecomp lift --check-ret`
 //! on the real disc into `<target>/uc2-gen` (git-ignored, never committed)
 //! and `scripts/compile-check.sh` on the output: the lift must be complete
-//! (exit 0, no unimplemented instruction, no bad decode) and the whole game
-//! must compile warning-free and link with `--no-undefined`. Run with
-//! `--release`.
+//! (exit 0, no unimplemented instruction, no bad decode, every
+//! whole-program check hit allowlisted in the profile and no stale allow
+//! entry) and the whole game must compile warning-free and link with
+//! `--no-undefined`. Run with `--release`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,6 +53,33 @@ fn real_full_lift() {
     );
     assert_eq!(report["unimpl"], serde_json::json!({}), "unimpl");
     assert_eq!(report["bad_decodes"], serde_json::json!([]), "bad_decodes");
+
+    // Whole-program checks (R57): every hit allowlisted, no stale allow.
+    let hex = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| format!("{:#x}", a.as_u64().unwrap()))
+            .collect()
+    };
+    let checks = report["checks"].as_object().expect("report checks");
+    assert_eq!(checks.len(), xrecomp::checks::CHECKS.len());
+    let mut unallowed = Vec::new();
+    for (name, c) in checks {
+        eprintln!("check {name}: hits={:?}", hex(&c["hits"]));
+        for a in hex(&c["unallowed"]) {
+            unallowed.push(format!("{name} {a}"));
+        }
+    }
+    assert!(
+        unallowed.is_empty(),
+        "check hits not allowlisted in the profile: {unallowed:?}"
+    );
+    assert_eq!(
+        report["stale_allows"],
+        serde_json::json!([]),
+        "profile allow entries that no longer hit"
+    );
 
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/compile-check.sh");
     let cc = Command::new("bash")

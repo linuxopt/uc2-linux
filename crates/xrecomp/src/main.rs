@@ -149,12 +149,22 @@ fn lift(
     };
     let r = xrecomp::emit::emit(&p, &cx, out, shard).map_err(|e| e.to_string())?;
     let total: u64 = r.unimpl.values().sum();
+    let unallowed: usize = r.unallowed.values().map(Vec::len).sum();
     println!(
-        "functions={} shards={} unimpl={total} kinds={}",
+        "functions={} shards={} unimpl={total} kinds={} unallowed_check_hits={unallowed} stale_allows={}",
         r.functions,
         r.shards,
-        r.unimpl.len()
+        r.unimpl.len(),
+        r.stale_allows.len()
     );
+    for (check, addrs) in &r.unallowed {
+        for a in addrs {
+            eprintln!("check {check}: {a:#010x} (not allowlisted)");
+        }
+    }
+    for (check, a) in &r.stale_allows {
+        eprintln!("check {check}: allow entry {a:#010x} no longer hits");
+    }
     Ok(if total == 0 {
         ExitCode::SUCCESS
     } else {

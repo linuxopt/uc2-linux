@@ -10,13 +10,18 @@
 //!   `uc2_func_table` with `uc2_func_count`.
 //! - `symbols.tsv`: `0x%08x<TAB>name` per function (profile name else
 //!   `f_%08x`).
-//! - `report.json`: counts, the unimplemented-instruction histogram, ...
+//! - `report.json`: counts, the unimplemented-instruction histogram, the
+//!   whole-program checks ([`crate::checks`]) as `checks`: for each check
+//!   `hits` (every address) and `unallowed` (those the profile's `[[allow]]`
+//!   does not list), and `stale_allows` (allow entries that no longer hit),
+//!   ...
 //! - `cflags.txt`: [`crate::GENERATED_C_FLAGS`], one per line.
 //!
 //! Output is deterministic. Only files this module generates are removed
 //! from an existing directory, and every file is written atomically.
 
 use crate::GENERATED_C_FLAGS;
+use crate::checks;
 use crate::discover::{Function, Program};
 use crate::lift::{LiftCtx, LiftError, flags_live_out, lift_function, prototypes};
 use crate::liveness::{Flags, entry_live_ins};
@@ -32,6 +37,10 @@ pub struct EmitReport {
     pub shards: usize,
     /// Unsupported instructions by mnemonic (see [`LiftCtx::unimpl`]).
     pub unimpl: BTreeMap<String, u64>,
+    /// Check hits the profile does not allowlist, by check.
+    pub unallowed: BTreeMap<&'static str, Vec<u32>>,
+    /// `[[allow]]` entries (check, address) that no longer hit.
+    pub stale_allows: Vec<(String, u32)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -55,13 +64,27 @@ pub enum EmitError {
 pub const MAX_SHARDS: usize = 9999;
 
 #[derive(Serialize)]
+struct CheckReport<'a> {
+    hits: &'a [u32],
+    unallowed: &'a [u32],
+}
+
+#[derive(Serialize)]
+struct StaleAllow<'a> {
+    check: &'a str,
+    addr: u32,
+}
+
+#[derive(Serialize)]
 struct Report<'a> {
     bad_decodes: &'a [u32],
     blocks: usize,
+    checks: BTreeMap<&'static str, CheckReport<'a>>,
     functions: usize,
     instructions: usize,
     rejected_seeds: usize,
     shards: usize,
+    stale_allows: Vec<StaleAllow<'a>>,
     unimpl: &'a BTreeMap<String, u64>,
     xbe_sha1: &'a str,
     xrecomp_version: &'a str,
@@ -276,9 +299,45 @@ pub fn emit_with_threads(
     write_atomic(&out.join("symbols.tsv"), &sym)?;
 
     let unimpl = cx.unimpl.borrow().clone();
+    let hits = checks::run(p, entry_live, &|s| flags_live_out(cx.profile, s));
+    let allow: BTreeSet<(&str, u32)> = cx
+        .profile
+        .map(|pr| {
+            pr.allow
+                .iter()
+                .map(|a| (a.check.as_str(), a.addr))
+                .collect()
+        })
+        .unwrap_or_default();
+    let unallowed: BTreeMap<&'static str, Vec<u32>> = hits
+        .iter()
+        .map(|(&k, v)| {
+            let u = v.iter().copied().filter(|&a| !allow.contains(&(k, a)));
+            (k, u.collect())
+        })
+        .collect();
+    let stale: Vec<(&str, u32)> = allow
+        .iter()
+        .copied()
+        .filter(|(k, a)| !hits.get(k).is_some_and(|v| v.contains(a)))
+        .collect();
     let report = Report {
         bad_decodes: &p.bad_decodes,
         blocks: funcs.iter().map(|f| f.blocks.len()).sum(),
+        checks: hits
+            .iter()
+            .map(|(&k, v)| {
+                let r = CheckReport {
+                    hits: v,
+                    unallowed: &unallowed[k],
+                };
+                (k, r)
+            })
+            .collect(),
+        stale_allows: stale
+            .iter()
+            .map(|&(check, addr)| StaleAllow { check, addr })
+            .collect(),
         functions: funcs.len(),
         instructions: funcs
             .iter()
@@ -297,9 +356,16 @@ pub fn emit_with_threads(
     let flags: String = GENERATED_C_FLAGS.iter().map(|f| format!("{f}\n")).collect();
     write_atomic(&out.join("cflags.txt"), &flags)?;
 
+    let stale_allows = stale.iter().map(|&(k, a)| (k.to_string(), a)).collect();
+    let unallowed = unallowed
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
     Ok(EmitReport {
         functions: funcs.len(),
         shards,
         unimpl,
+        unallowed,
+        stale_allows,
     })
 }

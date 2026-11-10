@@ -1,4 +1,5 @@
 pub mod census;
+pub mod checks;
 pub mod discover;
 pub mod emit;
 pub mod identify;

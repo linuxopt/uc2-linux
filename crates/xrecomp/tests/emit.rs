@@ -48,6 +48,7 @@ fn profile_with(addr: u32, name: &str) -> Profile {
         code_sections: vec![],
         extra_entries: vec![],
         exclude_functions: vec![],
+        allow: vec![],
         functions: BTreeMap::from([(
             addr,
             FuncInfo {
@@ -232,7 +233,10 @@ fn lift_cli(code: &[u8], extra: &[&str]) -> (i32, String, String, PathBuf, tempf
 fn cli_clean_program_exits_0() {
     let (code, stdout, err, out, _t) = lift_cli(&[0x90, 0xC3], &["--shard", "7", "--check-ret"]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(stdout, "functions=1 shards=1 unimpl=0 kinds=0\n");
+    assert_eq!(
+        stdout,
+        "functions=1 shards=1 unimpl=0 kinds=0 unallowed_check_hits=0 stale_allows=0\n"
+    );
     assert!(out.join("shard_0000.c").is_file());
 }
 
@@ -241,10 +245,22 @@ fn cli_unimplemented_instruction_exits_3_but_writes_output() {
     // `into` is not lifted.
     let (code, stdout, err, out, _t) = lift_cli(&[0xCE, 0xC3], &[]);
     assert_eq!(code, 3, "{err}");
-    assert_eq!(stdout, "functions=1 shards=1 unimpl=1 kinds=1\n");
+    // `into` reads OF, which nothing defined: an entry live-in hit.
+    assert_eq!(
+        stdout,
+        "functions=1 shards=1 unimpl=1 kinds=1 unallowed_check_hits=1 stale_allows=0\n"
+    );
+    assert!(
+        err.contains("check entry_flag_livein: 0x00011000 (not allowlisted)"),
+        "{err}"
+    );
     let rep: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
     assert_eq!(rep["unimpl"]["Into"], 1);
+    assert_eq!(
+        rep["checks"]["entry_flag_livein"],
+        serde_json::json!({"hits": [0x11000], "unallowed": [0x11000]})
+    );
     assert!(rep["xbe_sha1"].as_str().unwrap().len() == 40);
 }
 

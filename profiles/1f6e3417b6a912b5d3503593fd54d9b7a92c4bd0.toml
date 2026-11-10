@@ -19,3 +19,34 @@ flags_live_out = true
 [functions."0x002b7d20"]
 name = "crt_fload_arg"
 flags_live_out = true
+
+# Known benign hits of the whole-program checks in report.json (R57).
+# Schema: one [[allow]] table per hit, with `check` (a check name from
+# report.json `checks`), `addr` (the address the check reports) and a
+# non-empty `reason`. `xrecomp lift` lists hits not allowlisted here and
+# allow entries that no longer hit; the gated real_full_lift test fails on
+# either.
+
+[[allow]]
+check = "entry_flag_livein"
+addr = 0x002b35c5
+reason = """CRT libm internal entry (MSVC _CIxxx/xxx pair): its first jcc reads \
+the ZF returned by the flags_live_out helper 0x2b7d20 (called at 0x2b35ae, \
+then `call 0x2b35c5` at 0x2b35b3) or 0x2b7cdd (called at 0x2b35c0, then a \
+fall-through); no instruction in between writes a flag, so ctx->zf holds \
+the helper's result."""
+
+[[allow]]
+check = "entry_flag_livein"
+addr = 0x002b3e55
+reason = """CRT libm internal entry, the same pattern as 0x2b35c5: reads the ZF \
+of 0x2b7d20 (0x2b3e3e, then `call 0x2b3e55` at 0x2b3e43) or 0x2b7cdd \
+(0x2b3e50, then a fall-through)."""
+
+[[allow]]
+check = "entry_flag_livein"
+addr = 0x0031627a
+reason = """`push ebp; pushfd; ...; call ebp; ...; popfd; ...; ret`: saves and \
+restores the caller's EFLAGS around a callback (EH funclet invoker); the \
+saved status flags are only restored, never tested, and are dead in the \
+caller after the call."""
