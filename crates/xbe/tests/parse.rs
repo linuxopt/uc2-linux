@@ -44,7 +44,12 @@ fn read_va_zero_fills_past_raw_data() {
 
 #[test]
 fn kernel_imports_in_thunk_order() {
-    let b = build_xbe_with_imports(&[(".text", 0x11000, &[0xC3][..], 6)], 0x11000, &[40, 360, 1]);
+    let b = build_xbe_with_imports(
+        &[(".text", 0x11000, &[0xC3][..], 6)],
+        0x11000,
+        &[40, 360, 1],
+        XbeKind::Retail,
+    );
     let x = Xbe::parse(b).unwrap();
     assert_eq!(x.kernel_imports, vec![40, 360, 1]);
 }
@@ -96,4 +101,46 @@ fn fuzz_single_byte_corruption_never_panics() {
             let _ = Xbe::parse(c);
         }
     }
+}
+
+#[test]
+fn debug_keyed_xbe() {
+    let b = build_xbe_with_imports(
+        &[(".text", 0x11000, &[0xC3][..], 6)],
+        0x11000,
+        &[7, 99],
+        XbeKind::Debug,
+    );
+    let x = Xbe::parse(b).unwrap();
+    assert!(matches!(x.kind, XbeKind::Debug));
+    assert_eq!(x.entry, 0x11000);
+    assert!(x.section_at(x.kernel_thunk).is_none()); // thunk lives in the header region
+    assert!(x.kernel_thunk >= x.base);
+    assert_eq!(x.kernel_imports, vec![7, 99]);
+}
+
+#[test]
+fn overlapping_sections_rejected() {
+    let b = build_xbe(
+        &[
+            (".a", 0x11000, &[1u8; 0x1800][..], 6), // vsize 0x2000 -> ends 0x13000
+            (".b", 0x12000, &[2u8; 4][..], 6),
+        ],
+        0x11000,
+    );
+    assert!(matches!(Xbe::parse(b), Err(XbeError::BadAddress(0x12000))));
+}
+
+#[test]
+fn adjacent_sections_accepted() {
+    let b = build_xbe(
+        &[
+            (".a", 0x11000, &[1u8; 0x1000][..], 6),
+            (".b", 0x12000, &[2u8; 4][..], 6),
+        ],
+        0x11000,
+    );
+    let x = Xbe::parse(b).unwrap();
+    assert_eq!(x.read_u32(0x11FFC), Some(0x01010101));
+    assert_eq!(x.read_u32(0x12000), Some(0x02020202));
 }

@@ -1,5 +1,7 @@
 //! Build minimal valid retail XBEs for tests.
 
+use crate::XbeKind;
+
 const BASE: u32 = 0x10000;
 const CERT_OFF: usize = 0x200;
 const SECT_OFF: usize = 0x400;
@@ -12,11 +14,20 @@ fn put(b: &mut [u8], off: usize, v: u32) {
 /// Sections are `(name, va, raw data, flags)`; each section's virtual size is
 /// its data length rounded up to 0x1000, so the tail reads as zero fill.
 pub fn build_xbe(sections: &[(&str, u32, &[u8], u32)], entry: u32) -> Vec<u8> {
-    build_xbe_with_imports(sections, entry, &[])
+    build_xbe_with_imports(sections, entry, &[], XbeKind::Retail)
 }
 
 /// As [`build_xbe`], with a kernel thunk table of the given ordinals (in the header region).
-pub fn build_xbe_with_imports(sections: &[(&str, u32, &[u8], u32)], entry: u32, imports: &[u32]) -> Vec<u8> {
+pub fn build_xbe_with_imports(
+    sections: &[(&str, u32, &[u8], u32)],
+    entry: u32,
+    imports: &[u32],
+    kind: XbeKind,
+) -> Vec<u8> {
+    let (entry_key, thunk_key) = match kind {
+        XbeKind::Retail => (0xA8FC_57AB, 0x5B6D_40B6),
+        XbeKind::Debug => (0x9485_9D4B, 0xEFB1_F152),
+    };
     let n = sections.len();
     let names_off = SECT_OFF + n * 56;
     let mut name_offs = Vec::new();
@@ -37,8 +48,8 @@ pub fn build_xbe_with_imports(sections: &[(&str, u32, &[u8], u32)], entry: u32, 
     put(&mut out, 0x118, BASE + CERT_OFF as u32);
     put(&mut out, 0x11C, n as u32);
     put(&mut out, 0x120, BASE + SECT_OFF as u32);
-    put(&mut out, 0x128, entry ^ 0xA8FC_57AB);
-    put(&mut out, 0x158, (BASE + thunk_off as u32) ^ 0x5B6D_40B6);
+    put(&mut out, 0x128, entry ^ entry_key);
+    put(&mut out, 0x158, (BASE + thunk_off as u32) ^ thunk_key);
     put(&mut out, 0x160, 0);
     put(&mut out, 0x164, BASE + SECT_OFF as u32);
 

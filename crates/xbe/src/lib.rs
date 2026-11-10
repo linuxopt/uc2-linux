@@ -75,12 +75,16 @@ pub struct Xbe {
 }
 
 fn u32_at(b: &[u8], off: usize) -> Result<u32, XbeError> {
-    let s = b.get(off..off.checked_add(4).ok_or(XbeError::Truncated)?).ok_or(XbeError::Truncated)?;
+    let s = b
+        .get(off..off.checked_add(4).ok_or(XbeError::Truncated)?)
+        .ok_or(XbeError::Truncated)?;
     Ok(u32::from_le_bytes(s.try_into().unwrap()))
 }
 
 fn u16_at(b: &[u8], off: usize) -> Result<u16, XbeError> {
-    let s = b.get(off..off.checked_add(2).ok_or(XbeError::Truncated)?).ok_or(XbeError::Truncated)?;
+    let s = b
+        .get(off..off.checked_add(2).ok_or(XbeError::Truncated)?)
+        .ok_or(XbeError::Truncated)?;
     Ok(u16::from_le_bytes(s.try_into().unwrap()))
 }
 
@@ -97,7 +101,10 @@ fn hdr(bytes: &[u8], base: u32, va: u32, len: u64) -> Result<&[u8], XbeError> {
 fn c_string(bytes: &[u8], base: u32, va: u32) -> Result<String, XbeError> {
     let off = va.checked_sub(base).ok_or(XbeError::BadAddress(va))? as usize;
     let rest = bytes.get(off..).ok_or(XbeError::Truncated)?;
-    let n = rest.iter().position(|&c| c == 0).ok_or(XbeError::Truncated)?;
+    let n = rest
+        .iter()
+        .position(|&c| c == 0)
+        .ok_or(XbeError::Truncated)?;
     Ok(String::from_utf8_lossy(&rest[..n]).into_owned())
 }
 
@@ -137,7 +144,12 @@ impl Xbe {
         };
 
         // Sections.
-        let table = hdr(&bytes, base, section_addr, (section_count as u64) * SECTION_HEADER_SIZE)?;
+        let table = hdr(
+            &bytes,
+            base,
+            section_addr,
+            (section_count as u64) * SECTION_HEADER_SIZE,
+        )?;
         let mut sections = Vec::with_capacity(section_count as usize);
         for i in 0..section_count as usize {
             let h = &table[i * 56..i * 56 + 56];
@@ -158,6 +170,17 @@ impl Xbe {
                 return Err(XbeError::BadAddress(s.va));
             }
             sections.push(s);
+        }
+
+        // Sections must not overlap (empty ones occupy nothing).
+        for (j, b) in sections.iter().enumerate() {
+            let b_end = b.va as u64 + b.vsize as u64;
+            for a in &sections[..j] {
+                let a_end = a.va as u64 + a.vsize as u64;
+                if a.vsize != 0 && b.vsize != 0 && (a.va as u64) < b_end && (b.va as u64) < a_end {
+                    return Err(XbeError::BadAddress(b.va));
+                }
+            }
         }
 
         // Libraries.
@@ -207,9 +230,17 @@ impl Xbe {
 
         // Retail first; fall back to debug if the decoded entry is not in a section.
         let (kind, entry, thunk) = if x.section_at(entry_enc ^ RETAIL_ENTRY_KEY).is_some() {
-            (XbeKind::Retail, entry_enc ^ RETAIL_ENTRY_KEY, thunk_enc ^ RETAIL_THUNK_KEY)
+            (
+                XbeKind::Retail,
+                entry_enc ^ RETAIL_ENTRY_KEY,
+                thunk_enc ^ RETAIL_THUNK_KEY,
+            )
         } else if x.section_at(entry_enc ^ DEBUG_ENTRY_KEY).is_some() {
-            (XbeKind::Debug, entry_enc ^ DEBUG_ENTRY_KEY, thunk_enc ^ DEBUG_THUNK_KEY)
+            (
+                XbeKind::Debug,
+                entry_enc ^ DEBUG_ENTRY_KEY,
+                thunk_enc ^ DEBUG_THUNK_KEY,
+            )
         } else {
             return Err(XbeError::BadAddress(entry_enc ^ RETAIL_ENTRY_KEY));
         };
@@ -241,7 +272,9 @@ impl Xbe {
     }
 
     pub fn section_at(&self, va: u32) -> Option<&Section> {
-        self.sections.iter().find(|s| va >= s.va && (va - s.va) < s.vsize)
+        self.sections
+            .iter()
+            .find(|s| va >= s.va && (va - s.va) < s.vsize)
     }
 
     pub fn section(&self, name: &str) -> Option<&Section> {
