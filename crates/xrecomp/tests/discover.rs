@@ -897,3 +897,94 @@ fn implausible_filter_skips_callees() {
     assert_eq!(function_starts(&p), vec![CODE, l[0], l[1]]);
     assert_eq!(p.rejected_seeds, 0);
 }
+
+#[test]
+fn seed_after_non_terminator_ending_in_c3_is_rejected() {
+    // C1 (R55): entry: call F; mov ecx, S; ret.   F: cmp eax,ebx (3B C3);
+    // S: mov esi,eax; jne L; inc eax; L: ret.
+    // The byte before S is C3, so a backward-decoded `ret` ends at S and the
+    // boundary test passes, but `cmp eax,ebx` falls through into S: the
+    // immediate is a data constant, not a function entry.
+    let (code, l) = asm(|a, x| {
+        let mut f = a.create_label();
+        let mut s = a.create_label();
+        let mut lab = a.create_label();
+        a.call(f).unwrap();
+        a.mov(ecx, x[1]).unwrap();
+        a.ret().unwrap();
+        a.set_label(&mut f).unwrap();
+        a.db(&[0x3B, 0xC3]).unwrap(); // cmp eax, ebx
+        a.set_label(&mut s).unwrap();
+        a.mov(esi, eax).unwrap();
+        a.jne(lab).unwrap();
+        a.inc(eax).unwrap();
+        a.set_label(&mut lab).unwrap();
+        a.ret().unwrap();
+        vec![f, s]
+    });
+    let p = discover(&img(code, vec![]), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 1);
+    let f = &p.functions[&l[0]];
+    assert!(
+        f.blocks
+            .values()
+            .all(|b| !matches!(b.term, Terminator::TailCall(_))),
+        "F must not be split: {:?}",
+        f.blocks
+    );
+    assert!(f.blocks[&l[0]].insts.iter().any(|i| i.ip32() == l[1]));
+}
+
+#[test]
+fn seed_after_accepted_non_terminator_is_rejected() {
+    // The falling-through instruction belongs to another accepted
+    // speculative function tried after the seed (the check runs against
+    // the full accepted closure). Layout:
+    //   entry: ret | int3 | P: cmp eax,ebx (3B C3) | B: mov esi,eax; ret |
+    //   int3 | A: xor eax,eax; jmp P
+    // Data run [B, A]: B is tried first (lower address) and passes every
+    // per-seed test; A's body then falls from P into B.
+    let (code, l) = asm(|a, _| {
+        let mut p = a.create_label();
+        let mut b = a.create_label();
+        let mut fa = a.create_label();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut p).unwrap();
+        a.db(&[0x3B, 0xC3]).unwrap();
+        a.set_label(&mut b).unwrap();
+        a.mov(esi, eax).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut fa).unwrap();
+        a.xor(eax, eax).unwrap();
+        a.jmp(p).unwrap();
+        vec![p, b, fa]
+    });
+    let p = discover(&img(code, dwords(&[l[1], l[2]])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[2]]);
+    assert_eq!(p.rejected_seeds, 1);
+    let f = &p.functions[&l[2]];
+    assert_eq!(f.blocks[&l[0]].term, Terminator::Ret { pop: 0 });
+}
+
+#[test]
+fn seed_inside_accepted_instruction_is_rejected() {
+    // A seed strictly inside an instruction of accepted speculative code
+    // (not definite code) is rejected too. Data run [A, B]:
+    //   entry: ret | int3 | A: mov ecx, 0xC3409090; ret
+    // B = A+2 (bytes 90 40 C3 after a 90: `nop; inc eax; ret`).
+    let (code, l) = asm(|a, _| {
+        let mut fa = a.create_label();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut fa).unwrap();
+        a.mov(ecx, 0xC340_9090u32).unwrap(); // b9 90 90 40 c3
+        a.ret().unwrap();
+        vec![fa]
+    });
+    let p = discover(&img(code, dwords(&[l[0], l[0] + 2])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 1);
+}

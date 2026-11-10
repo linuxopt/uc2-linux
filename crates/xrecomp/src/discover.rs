@@ -4,9 +4,13 @@
 //! definite seeds (entry, extra entries, hints, and every direct call target
 //! reached from definite or accepted code) plus speculative seeds (vtable
 //! runs in data, code-pointing immediates) that sit at a function-boundary
-//! position, not inside definite code, are not excluded by the caller (the
-//! profile's `exclude_functions`), and survive trial decoding without an
-//! invalid or implausible instruction.
+//! position, are not excluded by the caller (the profile's
+//! `exclude_functions`), and survive trial decoding without an invalid or
+//! implausible instruction. A speculative seed is also rejected when it
+//! lies strictly inside an instruction of the final code (definite or
+//! accepted), or when an instruction of that code that can fall through
+//! (anything but a jmp, ret, switch or halt) ends exactly at it: such a
+//! seed is a data constant that would split real code (R55).
 //! Phase 2 builds every function's CFG against that final entry set. All
 //! sets are ordered, so the result does not depend on seed order.
 
@@ -59,7 +63,8 @@ pub struct Program {
     pub functions: BTreeMap<u32, Function>,
     /// Addresses in definite code that failed to decode, sorted.
     pub bad_decodes: Vec<u32>,
-    /// Speculative seeds dropped because trial decoding failed.
+    /// Speculative seeds rejected (by any of the seed tests, including a
+    /// failed trial decode).
     pub rejected_seeds: usize,
 }
 
@@ -251,14 +256,44 @@ fn implausible(i: &Instruction) -> bool {
         )
 }
 
-/// Phase-1 exploration results: instruction starts (with lengths), direct
-/// call targets, code-pointing immediates and jump-table ranges.
+/// A decoded instruction as phase 1 records it.
+#[derive(Clone, Copy)]
+struct Inst {
+    len: u8,
+    /// Control can continue at `start + len` (not a jmp, ret, switch or
+    /// halt).
+    falls: bool,
+}
+
+/// Whether a seed at `s` would split the code in `insts`: it lies strictly
+/// inside one of its instructions, or one that can fall through ends at it.
+fn splits(insts: &HashMap<u32, Inst>, s: u32) -> bool {
+    (1..16u32).any(|k| {
+        s.checked_sub(k)
+            .and_then(|a| insts.get(&a))
+            .is_some_and(|i| i.len as u32 > k || (i.len as u32 == k && i.falls))
+    })
+}
+
+/// Phase-1 exploration results: instruction starts, direct call targets,
+/// code-pointing immediates and jump-table ranges.
 #[derive(Default)]
 struct Found {
-    insts: HashMap<u32, u8>,
+    insts: HashMap<u32, Inst>,
     calls: BTreeSet<u32>,
     imms: BTreeSet<u32>,
     tables: Vec<Range<u32>>,
+}
+
+/// The result of one [`Ctx::pass`].
+struct Pass {
+    entries: BTreeSet<u32>,
+    tables: RangeSet,
+    rejected: usize,
+    /// Every instruction decoded (definite and accepted code).
+    good: HashMap<u32, Inst>,
+    /// Entries accepted only as speculative seeds.
+    speculative: BTreeSet<u32>,
 }
 
 struct Ctx<'a> {
@@ -282,7 +317,7 @@ impl Ctx<'_> {
     fn explore(
         &self,
         roots: impl IntoIterator<Item = u32>,
-        known: &HashMap<u32, u8>,
+        known: &HashMap<u32, Inst>,
         blocked: &RangeSet,
         trial: bool,
         out: &mut Found,
@@ -303,11 +338,19 @@ impl Ctx<'_> {
                     _ if trial => return false,
                     _ => break,
                 };
-                out.insts.insert(a, i.len() as u8);
                 if let Some(v) = imm32_operand(&i).filter(|&v| self.is_code_ptr(v)) {
                     out.imms.insert(v);
                 }
-                match classify(self.img, &i) {
+                let flow = classify(self.img, &i);
+                let falls = matches!(flow, Flow::Next | Flow::Call(_) | Flow::Cond(_));
+                out.insts.insert(
+                    a,
+                    Inst {
+                        len: i.len() as u8,
+                        falls,
+                    },
+                );
+                match flow {
                     Flow::Next => {}
                     Flow::Call(t) => {
                         out.calls.insert(t);
@@ -380,17 +423,48 @@ impl Ctx<'_> {
 
     /// One phase-1 pass with `blocked` table bytes never decoded.
     ///
-    /// A speculative seed is accepted only at a function-boundary position
-    /// (see [`Ctx::at_boundary`]), not strictly inside a definite
-    /// instruction, and if its trial decode is clean. Every test depends
-    /// only on the bytes, the definite code and the blocked tables, so the
-    /// accepted set does not depend on the order seeds are tried.
+    /// Runs [`Ctx::pass`] until no accepted speculative seed splits the
+    /// pass's final code (see [`splits`]); each such seed is vetoed for the
+    /// following passes. Vetoes only grow, so this terminates, and each
+    /// pass's result does not depend on seed order, so neither does the
+    /// fixed point.
     fn closure(
         &self,
         definite: &BTreeSet<u32>,
         vtables: &BTreeSet<u32>,
         blocked: &RangeSet,
     ) -> (BTreeSet<u32>, RangeSet, usize) {
+        let mut vetoed = BTreeSet::new();
+        loop {
+            let r = self.pass(definite, vtables, blocked, &vetoed);
+            let fresh: Vec<u32> = r
+                .speculative
+                .iter()
+                .copied()
+                .filter(|&s| splits(&r.good, s))
+                .collect();
+            if fresh.is_empty() {
+                return (r.entries, r.tables, r.rejected);
+            }
+            vetoed.extend(fresh);
+        }
+    }
+
+    /// One exploration pass: definite code, then speculative seeds (minus
+    /// `vetoed`) in address order.
+    ///
+    /// A speculative seed is accepted only at a function-boundary position
+    /// (see [`Ctx::at_boundary`]), if it does not split definite code (see
+    /// [`splits`]), and if its trial decode is clean. Every test depends
+    /// only on the bytes, the definite code and the blocked tables, so the
+    /// accepted set does not depend on the order seeds are tried.
+    fn pass(
+        &self,
+        definite: &BTreeSet<u32>,
+        vtables: &BTreeSet<u32>,
+        blocked: &RangeSet,
+        vetoed: &BTreeSet<u32>,
+    ) -> Pass {
         let mut found = Found::default();
         self.explore(
             definite.iter().copied(),
@@ -399,30 +473,26 @@ impl Ctx<'_> {
             false,
             &mut found,
         );
-        let mut entries: BTreeSet<u32> = definite.iter().copied().chain(found.calls).collect();
+        let mut called = found.calls;
+        let mut entries: BTreeSet<u32> = definite.iter().chain(&called).copied().collect();
         let definite_insts = found.insts;
         let mut good = definite_insts.clone();
         let mut tables = blocked.clone();
         for r in found.tables {
             tables.insert(r);
         }
-        let inside_definite = |s: u32| {
-            (1..15u32).any(|k| {
-                s.checked_sub(k)
-                    .and_then(|a| definite_insts.get(&a))
-                    .is_some_and(|&len| len as u32 > k)
-            })
-        };
         let mut pending = vtables.clone();
         pending.extend(found.imms);
         let mut rejected = BTreeSet::new();
+        let mut speculative = BTreeSet::new();
         while let Some(s) = pending.pop_first() {
             if entries.contains(&s) || rejected.contains(&s) {
                 continue;
             }
             if self.exclude.contains(&s)
+                || vetoed.contains(&s)
                 || tables.overlaps(s, 1)
-                || inside_definite(s)
+                || splits(&definite_insts, s)
                 || !self.at_boundary(s)
             {
                 rejected.insert(s);
@@ -430,6 +500,7 @@ impl Ctx<'_> {
             }
             if good.contains_key(&s) {
                 entries.insert(s);
+                speculative.insert(s);
                 continue;
             }
             let mut t = Found::default();
@@ -438,14 +509,25 @@ impl Ctx<'_> {
                 continue;
             }
             entries.insert(s);
-            entries.extend(t.calls);
+            speculative.insert(s);
+            entries.extend(&t.calls);
+            called.extend(t.calls);
             good.extend(t.insts);
             for r in t.tables {
                 tables.insert(r);
             }
             pending.extend(t.imms);
         }
-        (entries, tables, rejected.len())
+        // A seed accepted speculatively but also a direct call target of
+        // accepted code is definite.
+        speculative.retain(|s| !called.contains(s));
+        Pass {
+            entries,
+            tables,
+            rejected: rejected.len(),
+            good,
+            speculative,
+        }
     }
 
     /// The previous byte is 0xCC/0x90 padding, `s` starts a code range, or

@@ -45,6 +45,13 @@ fn real_discover() {
     );
     assert!(p.functions.len() > 10_000);
     assert!(p.functions.contains_key(&0x26867f));
+    // R55: data constants that used to split real code at a fall-through.
+    for split in [0x41950, 0x41e94, 0x461a0, 0x80394] {
+        assert!(
+            !p.functions.contains_key(&split),
+            "{split:#x} still splits its function"
+        );
+    }
     assert!(
         p.bad_decodes.is_empty(),
         "bad decodes: {:x?}",
