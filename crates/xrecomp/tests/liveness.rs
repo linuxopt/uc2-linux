@@ -163,18 +163,68 @@ fn halt_kills_all() {
     assert_eq!(l.live_after(addrs[0]), Flags::NONE);
 }
 
+/// `cmp eax,ebx; <mid>; jz L; L: ret` -> is ZF live after the cmp?
+fn zf_live_after_cmp_with(mid: impl FnOnce(&mut CodeAssembler)) -> bool {
+    let (f, _) = build(vec![], |a| {
+        let mut l = a.create_label();
+        a.cmp(eax, ebx).unwrap();
+        mid(a);
+        a.jz(l).unwrap();
+        a.set_label(&mut l).unwrap();
+        a.ret().unwrap();
+    });
+    let cmp = addr_of(&f, iced_x86::Mnemonic::Cmp, 0);
+    analyze(&f, false).live_after(cmp).contains(Flags::ZF)
+}
+
+#[test]
+fn shift_by_cl_keeps_prior_flags_live() {
+    assert!(zf_live_after_cmp_with(|a| a.shl(edx, cl).unwrap()));
+    assert!(zf_live_after_cmp_with(|a| a.rcr(edx, cl).unwrap()));
+}
+
+#[test]
+fn shift_by_imm_zero_keeps_flags() {
+    assert!(zf_live_after_cmp_with(|a| a.shl(edx, 0).unwrap()));
+    assert!(zf_live_after_cmp_with(|a| a.shr(edx, 32).unwrap()));
+    assert!(zf_live_after_cmp_with(|a| a.shl(dl, 32).unwrap()));
+}
+
+#[test]
+fn shift_by_imm_kills() {
+    assert!(!zf_live_after_cmp_with(|a| a.shl(edx, 3).unwrap()));
+    assert!(!zf_live_after_cmp_with(|a| a.shl(edx, 1).unwrap()));
+}
+
+#[test]
+fn shld_by_cl_keeps_flags() {
+    assert!(zf_live_after_cmp_with(|a| a.shld(edx, ecx, cl).unwrap()));
+    assert!(zf_live_after_cmp_with(|a| a.shrd(edx, ecx, 0).unwrap()));
+    assert!(!zf_live_after_cmp_with(|a| a.shld(edx, ecx, 4).unwrap()));
+}
+
+#[test]
+fn repe_cmpsb_keeps_flags() {
+    assert!(zf_live_after_cmp_with(|a| a.repe().cmpsb().unwrap()));
+    assert!(zf_live_after_cmp_with(|a| a.repne().scasb().unwrap()));
+}
+
+#[test]
+fn cmpsb_without_rep_kills() {
+    assert!(!zf_live_after_cmp_with(|a| a.cmpsb().unwrap()));
+    assert!(!zf_live_after_cmp_with(|a| a.scasb().unwrap()));
+}
+
 #[test]
 fn switch_successors_union() {
-    // jmp [table + eax*4] with three targets; only the second reads ZF.
-    let mut table = Vec::new();
+    // Table: [t0, t1, t2, t1] (t1 duplicated). t1 reads ZF, t2 reads CF.
     let mut a = CodeAssembler::new(32).unwrap();
     let mut t0 = a.create_label();
     let mut t1 = a.create_label();
     let mut t2 = a.create_label();
     a.cmp(ecx, edx).unwrap();
-    a.mov(eax, dword_ptr(DATA)).unwrap();
-    a.cmp(eax, 3).unwrap();
-    a.jae(t0).unwrap();
+    a.mov(eax, dword_ptr(DATA + 0x100)).unwrap();
+    a.test(eax, eax).unwrap();
     a.jmp(dword_ptr(DATA + eax * 4)).unwrap();
     a.set_label(&mut t0).unwrap();
     a.ret().unwrap();
@@ -182,6 +232,7 @@ fn switch_successors_union() {
     a.sete(al).unwrap();
     a.ret().unwrap();
     a.set_label(&mut t2).unwrap();
+    a.setb(al).unwrap();
     a.ret().unwrap();
     let r = a
         .assemble_options(
@@ -189,9 +240,11 @@ fn switch_successors_union() {
             iced_x86::BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
         )
         .unwrap();
-    for l in [&t0, &t1, &t2] {
-        table.extend((r.label_ip(l).unwrap() as u32).to_le_bytes());
-    }
+    let ip = |l: &CodeLabel| r.label_ip(l).unwrap() as u32;
+    let table: Vec<u8> = [ip(&t0), ip(&t1), ip(&t2), ip(&t1)]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
     let img = TestImage {
         code: vec![(CODE, r.inner.code_buffer)],
         data: vec![(DATA, table)],
@@ -199,16 +252,20 @@ fn switch_successors_union() {
     };
     let p = discover(&img, &[], &[]);
     let f = p.functions.get(&CODE).unwrap();
-    assert!(
-        f.blocks
-            .values()
-            .any(|b| matches!(b.term, xrecomp::discover::Terminator::Switch { .. })),
-        "test needs a Switch terminator"
-    );
+    let sw = f
+        .blocks
+        .values()
+        .find_map(|b| match &b.term {
+            xrecomp::discover::Terminator::Switch { targets, .. } => Some(targets.clone()),
+            _ => None,
+        })
+        .expect("test needs a Switch terminator");
+    assert!(sw.len() >= 3 && sw.iter().filter(|&&t| t == sw[1]).count() >= 2);
     let l = analyze(f, false);
-    // The `cmp eax,3` / jae precede the switch and clobber ZF, so test the
-    // switch block head itself: live_after(jae) is the live-in of the switch
-    // block, which must include ZF through target t1's sete.
-    let jae = addr_of(f, iced_x86::Mnemonic::Jae, 0);
-    assert!(l.live_after(jae).contains(Flags::ZF));
+    // `jmp [..]` touches no flags, so live_after(test) is the union over
+    // the switch targets.
+    let test = addr_of(f, iced_x86::Mnemonic::Test, 0);
+    let live = l.live_after(test);
+    assert!(live.contains(Flags::ZF), "{live:?}");
+    assert!(live.contains(Flags::CF), "{live:?}");
 }

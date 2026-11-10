@@ -14,7 +14,7 @@
 //!   undefined) is a definition.
 
 use crate::discover::{Function, Terminator};
-use iced_x86::{FlowControl, Instruction, RflagsBits};
+use iced_x86::{FlowControl, Instruction, OpKind, RflagsBits};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{BitAnd, BitOr, BitOrAssign, Not};
 
@@ -119,7 +119,33 @@ fn use_def(i: &Instruction) -> (Flags, Flags) {
     ) {
         return (Flags::DF, Flags::ALL_STATUS);
     }
-    (from_iced(i.rflags_read()), from_iced(i.rflags_modified()))
+    let uses = from_iced(i.rflags_read());
+    if is_may_def(i) {
+        return (uses, Flags::NONE);
+    }
+    (uses, from_iced(i.rflags_modified()))
+}
+
+/// Instructions whose flag writes depend on a runtime count: with a zero
+/// count they leave the flags unchanged, so they must not kill incoming flags
+/// (they only add to what is live via their reads).
+fn is_may_def(i: &Instruction) -> bool {
+    use iced_x86::Mnemonic::*;
+    // Index of the count operand, if this is a shift/rotate.
+    let count_op = match i.mnemonic() {
+        Shl | Sal | Shr | Sar | Rol | Ror | Rcl | Rcr => 1,
+        Shld | Shrd => 2,
+        // ECX may be zero under any rep prefix.
+        Cmpsb | Cmpsw | Cmpsd | Scasb | Scasw | Scasd => {
+            return i.has_rep_prefix() || i.has_repe_prefix() || i.has_repne_prefix();
+        }
+        _ => return false,
+    };
+    match i.op_kind(count_op) {
+        OpKind::Immediate8 => i.immediate8() & 31 == 0,
+        // `cl`: unknown at lift time.
+        _ => true,
+    }
 }
 
 /// Result of [`analyze`]: the flags live immediately after each instruction.
@@ -149,7 +175,11 @@ fn successors(t: &Terminator) -> Vec<u32> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
-        _ => vec![],
+        Terminator::Ret { .. }
+        | Terminator::TailCall(_)
+        | Terminator::IndirectJump
+        | Terminator::Halt
+        | Terminator::Exit => vec![],
     }
 }
 
@@ -166,7 +196,11 @@ pub fn analyze(f: &Function, live_out_at_exit: bool) -> Liveness {
         | Terminator::TailCall(_)
         | Terminator::IndirectJump
         | Terminator::Exit => exit_live,
-        _ => Flags::NONE,
+        Terminator::Halt => Flags::NONE,
+        Terminator::Fallthrough(_)
+        | Terminator::Jump(_)
+        | Terminator::Branch { .. }
+        | Terminator::Switch { .. } => Flags::NONE,
     };
 
     // Transfer a block backwards from `out`, returning live-in and
