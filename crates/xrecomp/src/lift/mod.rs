@@ -14,8 +14,9 @@
 //! atomics and `xchg` with memory (see `atomic`), string instructions
 //! (see `string`), system and privileged instructions as runtime calls
 //! (see `system`; `int3` is `uc2_unimpl(.., "int3")` and ends the path),
-//! the x87 FPU (see `x87`), and control flow (calls and every terminator,
-//! see [`control`]).
+//! the x87 FPU (see `x87`), SSE1 (see `sse`), MMX with the SSE1 integer
+//! extensions (see `mmx`; MMX registers alias the x87 registers), and
+//! control flow (calls and every terminator, see [`control`]).
 //!
 //! Callees are named `f_%08x`; [`prototypes`] lists the declarations a
 //! function's C needs besides `guest.h` (Task 16 puts the union of them at
@@ -30,7 +31,9 @@ mod int_alu;
 mod int_misc;
 mod int_muldiv;
 mod int_shift;
+mod mmx;
 mod operand;
+mod sse;
 mod string;
 mod system;
 mod x87;
@@ -192,6 +195,8 @@ fn lift_inst(out: &mut String, i: &Instruction, live: Flags, p: Option<&Program>
         _ if string::is_string(i) => string::lift(i, live),
         _ if system::is_system(i) => system::lift(i),
         _ if x87::is_x87(i) => x87::lift(i, live),
+        _ if sse::is_sse(i) => sse::lift(i, live),
+        _ if mmx::is_mmx(i) => mmx::lift(i),
         _ => int::lift(i, live),
     };
     match body {

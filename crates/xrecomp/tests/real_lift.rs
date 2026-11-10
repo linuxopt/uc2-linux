@@ -49,7 +49,7 @@ fn real_lift() {
         errors.len(),
         hist.len()
     );
-    for (what, n) in hist.iter().take(30) {
+    for (what, n) in &hist {
         eprintln!("  {n:>8}  {what}");
     }
     assert!(
