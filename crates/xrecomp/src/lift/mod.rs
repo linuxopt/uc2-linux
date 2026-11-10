@@ -8,11 +8,17 @@
 //! `uc2_unimpl(ctx, addr, "<Mnemonic>");` and are counted in
 //! [`LiftCtx::unimpl`]; the lifter never panics on guest code.
 //!
-//! Supported so far: `mov` (GPR/memory/immediate forms), `add`, `nop`, and
-//! the `Fallthrough`/`Jump`/`Exit` terminators. Other terminators lower to
+//! Supported so far: `nop`, the integer instructions (see [`int`]), and the
+//! `Fallthrough`/`Jump`/`Exit` terminators. Other terminators lower to
 //! `uc2_unimpl` + `return;`.
 
+pub mod cond;
 mod flags;
+mod int;
+mod int_alu;
+mod int_misc;
+mod int_muldiv;
+mod int_shift;
 mod operand;
 
 use crate::discover::{Block, Function, Program, Terminator, discover_snippet};
@@ -190,34 +196,10 @@ fn lift_inst(out: &mut String, i: &Instruction, live: Flags, cx: &LiftCtx) {
     let _ = writeln!(out, "  /* {:08x}: {i} */", i.ip() as u32);
     let body = match i.mnemonic() {
         Mnemonic::Nop => Some(String::new()),
-        Mnemonic::Mov => lift_mov(i),
-        Mnemonic::Add => lift_add(i, live),
-        _ => None,
+        _ => int::lift(i, live),
     };
     match body {
         Some(b) => out.push_str(&b),
         None => unimpl_inst(out, i, cx),
     }
-}
-
-fn lift_mov(i: &Instruction) -> Option<String> {
-    let w = operand::bits(i, 0)?;
-    let src = operand::read(i, 1, w)?;
-    Some(format!("  {}\n", operand::write(i, 0, w, &src)?))
-}
-
-fn lift_add(i: &Instruction, live: Flags) -> Option<String> {
-    let w = operand::bits(i, 0)?;
-    let (a, b) = (operand::read(i, 0, w)?, operand::read(i, 1, w)?);
-    let t = operand::ctype(w);
-    let sum = if w == 32 {
-        "a + b".to_string()
-    } else {
-        format!("({t})(a + b)")
-    };
-    let mut s = format!("  {{\n    {t} a = {a}, b = {b}, r = {sum};\n");
-    s += &format!("    {}\n", operand::write(i, 0, w, "r")?);
-    s += &flags::assign(live, &flags::add(w), "    ");
-    s += "  }\n";
-    Some(s)
 }

@@ -47,12 +47,21 @@ fn reg32(r: Register) -> Option<String> {
 /// memory operand: base + index*scale + disp, wrapped to 32 bits. `fs:` adds
 /// `ctx->fs_base`; `ds`/`ss`/`es`/`cs` are flat.
 pub fn ea(i: &Instruction) -> Option<String> {
-    let mut terms = Vec::new();
     match i.memory_segment() {
-        Register::FS => terms.push("ctx->fs_base".to_string()),
-        Register::DS | Register::SS | Register::ES | Register::CS => {}
-        _ => return None,
+        Register::FS => address(i, Some("ctx->fs_base")),
+        Register::DS | Register::SS | Register::ES | Register::CS => address(i, None),
+        _ => None,
     }
+}
+
+/// The memory operand's offset without its segment base (what `lea`
+/// computes): base + index*scale + disp, wrapped to 32 bits.
+pub fn offset(i: &Instruction) -> Option<String> {
+    address(i, None)
+}
+
+fn address(i: &Instruction, seg_base: Option<&str>) -> Option<String> {
+    let mut terms: Vec<String> = seg_base.into_iter().map(str::to_string).collect();
     if i.memory_base() != Register::None {
         terms.push(reg32(i.memory_base())?);
     }
@@ -103,22 +112,48 @@ pub fn ctype(bits: u32) -> &'static str {
     }
 }
 
+/// C expression for a general-purpose register's value at its own width
+/// (narrow registers cast to their `uintN_t`).
+pub fn reg_read(r: Register) -> Option<String> {
+    let (name, high) = gpr(r)?;
+    Some(match (gpr_bits(r), high) {
+        (32, _) => format!("ctx->r[{name}]"),
+        (16, _) => format!("(uint16_t)ctx->r[{name}]"),
+        (_, false) => format!("(uint8_t)ctx->r[{name}]"),
+        (_, true) => format!("(uint8_t)(ctx->r[{name}] >> 8)"),
+    })
+}
+
+/// C statement writing `expr` to a general-purpose register at its own
+/// width, keeping the register's other bits.
+pub fn reg_write(r: Register, expr: &str) -> Option<String> {
+    let (name, high) = gpr(r)?;
+    let reg = format!("ctx->r[{name}]");
+    Some(match (gpr_bits(r), high) {
+        (32, _) => format!("{reg} = {expr};"),
+        (16, _) => format!("{reg} = ({reg} & 0xFFFF0000u) | (uint16_t)({expr});"),
+        (_, false) => format!("{reg} = ({reg} & 0xFFFFFF00u) | (uint8_t)({expr});"),
+        (_, true) => {
+            format!("{reg} = ({reg} & 0xFFFF00FFu) | ((uint32_t)(uint8_t)({expr}) << 8);")
+        }
+    })
+}
+
+/// True if operand `op` is the memory operand.
+pub fn is_mem(i: &Instruction, op: u32) -> bool {
+    i.op_kind(op) == OpKind::Memory
+}
+
 /// C expression for reading operand `op` at width `bits`. Narrow register
 /// and memory reads are cast to their `uintN_t`; immediates are masked.
 pub fn read(i: &Instruction, op: u32, bits: u32) -> Option<String> {
     match i.op_kind(op) {
         OpKind::Register => {
             let r = i.op_register(op);
-            let (name, high) = gpr(r)?;
             if gpr_bits(r) != bits {
                 return None;
             }
-            Some(match (bits, high) {
-                (32, _) => format!("ctx->r[{name}]"),
-                (16, _) => format!("(uint16_t)ctx->r[{name}]"),
-                (_, false) => format!("(uint8_t)ctx->r[{name}]"),
-                (_, true) => format!("(uint8_t)(ctx->r[{name}] >> 8)"),
-            })
+            reg_read(r)
         }
         OpKind::Memory => Some(format!("M{bits}({})", ea(i)?)),
         OpKind::Immediate8
@@ -143,19 +178,10 @@ pub fn write(i: &Instruction, op: u32, bits: u32, expr: &str) -> Option<String> 
     match i.op_kind(op) {
         OpKind::Register => {
             let r = i.op_register(op);
-            let (name, high) = gpr(r)?;
             if gpr_bits(r) != bits {
                 return None;
             }
-            let reg = format!("ctx->r[{name}]");
-            Some(match (bits, high) {
-                (32, _) => format!("{reg} = {expr};"),
-                (16, _) => format!("{reg} = ({reg} & 0xFFFF0000u) | (uint16_t)({expr});"),
-                (_, false) => format!("{reg} = ({reg} & 0xFFFFFF00u) | (uint8_t)({expr});"),
-                (_, true) => {
-                    format!("{reg} = ({reg} & 0xFFFF00FFu) | ((uint32_t)(uint8_t)({expr}) << 8);")
-                }
-            })
+            reg_write(r, expr)
         }
         OpKind::Memory => Some(format!("M{bits}({}) = {expr};", ea(i)?)),
         _ => None,
@@ -196,6 +222,11 @@ mod tests {
         // 16-bit addressing (0x67) is unsupported: mov eax, [bx+si]
         let i = dec(&[0x67, 0x8B, 0x00]);
         assert_eq!(ea(&i), None);
+        // lea ignores the segment: lea eax, fs:[ecx+4] and gs:[ecx]
+        let i = dec(&[0x64, 0x8D, 0x41, 0x04]);
+        assert_eq!(offset(&i).unwrap(), "(uint32_t)(ctx->r[ECX] + 0x4u)");
+        let i = dec(&[0x65, 0x8D, 0x01]);
+        assert_eq!(offset(&i).unwrap(), "(uint32_t)(ctx->r[ECX])");
     }
 
     #[test]

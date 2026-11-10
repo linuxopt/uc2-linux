@@ -51,15 +51,15 @@ fn flags_killed_by_a_later_add_are_not_emitted() {
 #[test]
 fn unsupported_instruction_emits_unimpl_and_is_counted() {
     let code = asm(|a| {
-        a.imul_2(eax, ecx).unwrap();
-        a.imul_2(edx, ecx).unwrap();
+        a.daa().unwrap();
+        a.daa().unwrap();
         a.nop().unwrap();
     });
     let lcx = LiftCtx::default();
     let c = lift_snippet_named(&code, VA, "case_7", &lcx).unwrap();
     assert!(c.starts_with("void case_7(GuestContext *ctx) {"), "{c}");
-    assert!(c.contains("uc2_unimpl(ctx, 0x00300000u, \"Imul\");"), "{c}");
-    assert_eq!(lcx.unimpl.borrow().get("Imul"), Some(&2));
+    assert!(c.contains("uc2_unimpl(ctx, 0x00300000u, \"Daa\");"), "{c}");
+    assert_eq!(lcx.unimpl.borrow().get("Daa"), Some(&2));
 }
 
 #[test]
