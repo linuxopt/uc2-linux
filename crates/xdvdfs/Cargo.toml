@@ -1,0 +1,15 @@
+[package]
+name = "xdvdfs"
+version = "0.1.0"
+edition.workspace = true
+
+[features]
+testimg = []
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+sha1 = "0.10"
+xdvdfs = { path = ".", features = ["testimg"] }
