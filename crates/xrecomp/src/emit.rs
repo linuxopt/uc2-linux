@@ -1,7 +1,9 @@
 //! Writes a lifted [`Program`] out as sharded C files.
 //!
 //! Layout of the output directory:
-//! - `shard_NNNN.c`: `#include <uc2rt/guest.h>`, the union of the callee
+//! - `shard_NNNN.c` (at most [`MAX_SHARDS`]; more is
+//!   [`EmitError::TooManyShards`] before anything is written):
+//!   `#include <uc2rt/guest.h>`, the union of the callee
 //!   prototypes of its functions (sorted, deduplicated), then the functions
 //!   in address order. Functions are assigned to shards in address order.
 //! - `functions.c`: prototypes of every function and the address-sorted
@@ -42,7 +44,14 @@ pub enum EmitError {
     },
     #[error("shard size must be at least 1")]
     ZeroShard,
+    /// Shard files are named `shard_` + 4 digits.
+    #[error("{shards} shards needed, at most {MAX_SHARDS}; use a larger shard size")]
+    TooManyShards { shards: usize },
 }
+
+/// The most shard files `emit` writes, so every name is `shard_` + 4 digits
+/// (`shard_0000.c` … `shard_9998.c`; R48).
+pub const MAX_SHARDS: usize = 9999;
 
 #[derive(Serialize)]
 struct Report<'a> {
@@ -203,6 +212,10 @@ pub fn emit_with_threads(
         return Err(EmitError::ZeroShard);
     }
     let funcs: Vec<&Function> = p.functions.values().collect();
+    let shards = funcs.len().div_ceil(shard);
+    if shards > MAX_SHARDS {
+        return Err(EmitError::TooManyShards { shards });
+    }
     let texts = lift_all(p, &funcs, cx, threads)?;
 
     std::fs::create_dir_all(out).map_err(io_err(out))?;
@@ -213,7 +226,6 @@ pub fn emit_with_threads(
         }
     }
 
-    let mut shards = 0;
     for (k, (fs, ts)) in funcs.chunks(shard).zip(texts.chunks(shard)).enumerate() {
         let protos: BTreeSet<String> = fs.iter().flat_map(|f| prototypes(p, f)).collect();
         let mut c = String::from("#include <uc2rt/guest.h>\n\n");
@@ -226,7 +238,6 @@ pub fn emit_with_threads(
             c += t;
         }
         write_atomic(&out.join(format!("shard_{k:04}.c")), &c)?;
-        shards += 1;
     }
 
     let mut fc = String::from("#include <uc2rt/guest.h>\n\n");

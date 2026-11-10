@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use xrecomp::discover::{Program, discover};
-use xrecomp::emit::{emit, emit_with_threads};
+use xrecomp::emit::{EmitError, emit, emit_with_threads};
 use xrecomp::image::TestImage;
 use xrecomp::lift::LiftCtx;
 use xrecomp::profile::{FuncInfo, Profile};
@@ -15,7 +15,12 @@ const N: u32 = 1203;
 
 /// Entry calls the other 1 202 functions, each a lone `ret`.
 fn big_program() -> Program {
-    let calls = N - 1;
+    program(N)
+}
+
+/// Entry calls the other `n - 1` functions, each a lone `ret`.
+fn program(n: u32) -> Program {
+    let calls = n - 1;
     let entry_len = calls * 5 + 1;
     let mut code = Vec::new();
     for i in 0..calls {
@@ -32,7 +37,7 @@ fn big_program() -> Program {
         entry: CODE,
     };
     let p = discover(&img, &[], &[]);
-    assert_eq!(p.functions.len(), N as usize);
+    assert_eq!(p.functions.len(), n as usize);
     p
 }
 
@@ -323,4 +328,42 @@ fn failed_write_leaves_no_temp_file() {
         .filter(|n| n.ends_with(".tmp"))
         .collect();
     assert!(tmps.is_empty(), "{tmps:?}");
+}
+
+#[test]
+fn more_than_9999_shards_is_an_error() {
+    // shard_ + 4 digits: 10 000 one-function shards do not fit.
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("out");
+    let p = program(10_000);
+    let r = emit(&p, &LiftCtx::default(), &out, 1);
+    assert!(
+        matches!(r, Err(EmitError::TooManyShards { shards: 10_000 })),
+        "{r:?}"
+    );
+    assert!(!out.exists(), "nothing is written");
+    // 9 999 shards are fine.
+    let p = program(9_999);
+    let r = emit(&p, &LiftCtx::default(), &out, 1).unwrap();
+    assert_eq!(r.shards, 9_999);
+    assert!(out.join("shard_9998.c").is_file());
+}
+
+#[test]
+fn cli_too_many_shards_exits_1() {
+    // Entry calls 9 999 one-byte functions: 10 000 functions, --shard 1.
+    let calls: u32 = 9_999;
+    let entry_len = calls * 5 + 1;
+    let mut code = Vec::new();
+    for i in 0..calls {
+        let rel = (entry_len + i).wrapping_sub((i + 1) * 5);
+        code.push(0xE8);
+        code.extend_from_slice(&rel.to_le_bytes());
+    }
+    code.push(0xC3);
+    code.extend(std::iter::repeat_n(0xC3, calls as usize));
+    let (code, stdout, err, out, _t) = lift_cli(&code, &["--shard", "1"]);
+    assert_eq!(code, 1, "{stdout}{err}");
+    assert!(err.contains("10000 shards"), "{err}");
+    assert!(!out.exists());
 }
