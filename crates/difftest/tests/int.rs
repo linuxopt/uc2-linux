@@ -1136,3 +1136,41 @@ fn dead_flags() {
         .collect();
     check("dead_flags", &cases);
 }
+
+/// Compares whose only live flag is CF (read by a following `adc`, which
+/// redefines the rest): the CF template needs no result, so the lifted C
+/// must not compute one (fuzz-int seed=0xc0ffee #2743: `cmpxchg dh,ch;
+/// adc di,dx` left `r` unused and failed to compile).
+#[test]
+fn only_cf_live() {
+    require_native!();
+    type F = fn(&mut CodeAssembler) -> Result<(), IcedError>;
+    let insts: Vec<(&str, F)> = vec![
+        ("cmpxchg dh,ch", |a| a.cmpxchg(dh, ch)),
+        ("cmpxchg cx,si", |a| a.cmpxchg(cx, si)),
+        ("cmpxchg ecx,edx", |a| a.cmpxchg(ecx, edx)),
+        ("cmpxchg [ebx+8],edx", |a| {
+            a.cmpxchg(dword_ptr(ebx + 8), edx)
+        }),
+        ("lock cmpxchg [ebx+8],dl", |a| {
+            a.lock().cmpxchg(byte_ptr(ebx + 8), dl)
+        }),
+        ("cmp eax,ecx", |a| a.cmp(eax, ecx)),
+        ("sub al,cl", |a| a.sub(al, cl)),
+    ];
+    let mut cases = Vec::new();
+    for (name, f) in insts {
+        for eax_eq in [false, true] {
+            let mut c = case_from_asm(&format!("{name}; adc di,dx (eax=ecx: {eax_eq})"), |a| {
+                f(a)?;
+                a.adc(di, dx)
+            });
+            if eax_eq {
+                // The compare succeeds for the register forms.
+                c.init.regs[EAX] = c.init.regs[ECX];
+            }
+            cases.push(c);
+        }
+    }
+    check("only_cf_live", &cases);
+}

@@ -119,7 +119,7 @@ pub(super) fn cmpxchg(i: &Instruction, live: Flags) -> Option<String> {
     };
     let (a, b, src) = (reg_read(acc)?, read(i, 0, w)?, read(i, 1, w)?);
     let t = flags::sub(w);
-    let r = if flags::any_live(live, &t) {
+    let r = if flags::uses(live, &t, "r") {
         format!(", r = {}", trunc(w, "a - b"))
     } else {
         String::new()
