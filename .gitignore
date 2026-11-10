@@ -1,0 +1,5 @@
+.superpowers/
+target/
+build/
+out/
+*.AppImage
