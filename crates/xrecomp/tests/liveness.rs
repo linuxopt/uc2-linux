@@ -269,3 +269,23 @@ fn switch_successors_union() {
     assert!(live.contains(Flags::ZF), "{live:?}");
     assert!(live.contains(Flags::CF), "{live:?}");
 }
+
+/// rcl/rcr read CF in every form, even when iced reports no flag use for a
+/// count that rotates by 0 (`rcl dl, 9`: OF is set from CF), R26.
+#[test]
+fn rcl_always_reads_cf() {
+    use iced_x86::Mnemonic::{Add, Rcl, Rcr};
+    let (f, _) = build(vec![], |a| {
+        a.add(al, bl).unwrap();
+        a.rcl(dl, 9).unwrap();
+        a.add(ecx, 1).unwrap();
+        a.rcr(ax, 17).unwrap();
+        a.ret().unwrap();
+    });
+    let l = analyze(&f, false);
+    assert!(l.live_after(addr_of(&f, Add, 0)).contains(Flags::CF));
+    assert!(l.live_after(addr_of(&f, Add, 1)).contains(Flags::CF));
+    // Nothing after the rotates reads CF.
+    assert!(!l.live_after(addr_of(&f, Rcl, 0)).contains(Flags::CF));
+    assert!(!l.live_after(addr_of(&f, Rcr, 0)).contains(Flags::CF));
+}

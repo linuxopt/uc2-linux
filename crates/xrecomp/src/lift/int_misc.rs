@@ -249,10 +249,10 @@ pub(super) fn pushfd() -> Option<String> {
     c.done()
 }
 
-/// EFLAGS bits `popfd` loads: the status flags, DF, AC and ID (what user
-/// mode may change, minus TF). The others (IF, IOPL, …) keep their values;
-/// bit 1 stays set.
-const POPFD_BITS: u32 = 0x0024_0CD5;
+/// EFLAGS bits `popfd` loads: the status flags, DF, NT, AC and ID (what user
+/// mode may change, minus TF; R27). The others (IF, IOPL, …) keep their
+/// values; bit 1 stays set.
+const POPFD_BITS: u32 = 0x0024_4CD5;
 
 pub(super) fn popfd() -> Option<String> {
     let mut c = C::new();

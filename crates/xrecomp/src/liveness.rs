@@ -12,6 +12,7 @@
 //! * `Halt` has nothing live after it.
 //! * Anything iced reports in `rflags_modified()` (written, cleared, set,
 //!   undefined) is a definition.
+//! * `rcl`/`rcr` always read CF, whatever iced reports (R26).
 
 use crate::discover::{Function, Terminator};
 use iced_x86::{FlowControl, Instruction, OpKind, RflagsBits};
@@ -119,7 +120,15 @@ fn use_def(i: &Instruction) -> (Flags, Flags) {
     ) {
         return (Flags::DF, Flags::ALL_STATUS);
     }
-    let uses = from_iced(i.rflags_read());
+    let mut uses = from_iced(i.rflags_read());
+    // rcl/rcr always read CF (R26): iced reports no use for an 8/16-bit
+    // count that rotates by 0, but the lifter still sets OF from CF there.
+    if matches!(
+        i.mnemonic(),
+        iced_x86::Mnemonic::Rcl | iced_x86::Mnemonic::Rcr
+    ) {
+        uses |= Flags::CF;
+    }
     if is_may_def(i) {
         return (uses, Flags::NONE);
     }

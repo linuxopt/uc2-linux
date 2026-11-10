@@ -56,13 +56,15 @@ pub(super) fn shift(i: &Instruction, live: Flags, kind: Shift) -> Option<String>
     else {
         return Some(String::new());
     };
-    // OF is defined for a count of 1. The host CPU (AMD Zen 4) also sets it
-    // by the same formula when an 8/16-bit rcl/rcr count is a multiple of
-    // width + 1 (a rotation by 0; iced reports no flag change there).
+    // OF is defined for a count of 1. An 8/16-bit rcl/rcr count of 1 mod
+    // width + 1 rotates by 1 (iced reports OF written); the host CPU (AMD
+    // Zen 4) also sets OF by the same formula for 0 mod width + 1 (a
+    // rotation by 0; iced reports no flag change there). For 32-bit,
+    // n % 33 == n.
     let rc = matches!(kind, Shift::Rcl | Shift::Rcr);
     let one = match imm {
         None => true,
-        Some(n) => n == 1 || (rc && w < 32 && n % (w + 1) == 0),
+        Some(n) => n == 1 || (rc && n % (w + 1) <= 1),
     };
     let wr = write(i, 0, w, "r")?;
     let mut c = C::new();

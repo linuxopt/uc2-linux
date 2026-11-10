@@ -318,7 +318,8 @@ fn unary() {
 const CL_COUNTS: [u32; 15] = [
     0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 0x40, 0x7F, 0x80, 0xFF,
 ];
-const IMM_COUNTS: [u32; 11] = [0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32];
+/// Includes counts that are 0 and 1 modulo 9 and 17 (8/16-bit rcl/rcr).
+const IMM_COUNTS: [u32; 16] = [0, 1, 2, 7, 8, 9, 10, 15, 16, 17, 18, 19, 27, 28, 31, 32];
 
 macro_rules! shift_forms {
     ($m:ident) => {{
@@ -385,6 +386,24 @@ fn shifts() {
         }
     }
     check("shifts", &cases);
+}
+
+/// `rcl dl, 9` rotates by 0 but sets OF from the incoming CF, so the CF
+/// from `add` must stay live across it (R26).
+#[test]
+fn rcl_by_width_plus_one_reads_cf() {
+    require_native!();
+    let forms = vec![form!(
+        "add al,bh; rcl dl,9; seto cl; clc",
+        [r(EAX, 8), with(hi(EBX), &[0, 0x80, 0xFF]), r(EDX, 8)],
+        |a, _| {
+            a.add(al, bh)?;
+            a.rcl(dl, 9)?;
+            a.seto(cl)?;
+            a.clc()
+        }
+    )];
+    check("rcl_by_width_plus_one_reads_cf", &expand(&forms));
 }
 
 #[test]
@@ -1040,6 +1059,13 @@ fn stack() {
         }),
     ];
     let mut cases = expand(&forms);
+    // popfd loads NT (bit 14), which pushfd then shows.
+    cases.push(case_from_asm("push 0x4002; popfd; pushfd; pop ecx", |a| {
+        a.push(0x4002)?;
+        a.popfd()?;
+        a.pushfd()?;
+        a.pop(ecx)
+    }));
     // enter with nesting level 32 (= 0 after the hardware's mod 32).
     let mut c = case_from_bytes("enter 8,32", vec![0xC8, 0x08, 0x00, 0x20]);
     c.init.regs[EBP] = 0x1234_5678;
