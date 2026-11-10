@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::time::Instant;
-use xrecomp::discover::{Terminator, discover};
+use xrecomp::discover::{Terminator, discover_excluding};
 use xrecomp::image::XbeImage;
 use xrecomp::profile::{Profile, profiles_dir};
 
@@ -17,7 +17,12 @@ fn real_discover() {
         .unwrap();
     let img = XbeImage::new(&x, &profile);
     let t = Instant::now();
-    let p = discover(&img, &profile.extra_entries, &[]);
+    let p = discover_excluding(
+        &img,
+        &profile.extra_entries,
+        &[],
+        &profile.exclude_functions,
+    );
     let elapsed = t.elapsed();
     let blocks: usize = p.functions.values().map(|f| f.blocks.len()).sum();
     let insts: usize = p

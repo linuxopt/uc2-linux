@@ -42,6 +42,7 @@ fn profile_with(addr: u32, name: &str) -> Profile {
         xbe_sha1: "ab".repeat(20),
         code_sections: vec![],
         extra_entries: vec![],
+        exclude_functions: vec![],
         functions: BTreeMap::from([(
             addr,
             FuncInfo {

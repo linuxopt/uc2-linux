@@ -3,7 +3,7 @@ use iced_x86::code_asm::*;
 use sha1::{Digest, Sha1};
 use std::process::Command;
 use xrecomp::census::census;
-use xrecomp::discover::{Program, Terminator, discover};
+use xrecomp::discover::{Program, Terminator, discover, discover_excluding};
 use xrecomp::image::TestImage;
 
 const CODE: u32 = 0x10000;
@@ -408,6 +408,32 @@ fn vtable_in_data_seeds_functions() {
         p.functions.keys().copied().collect::<Vec<_>>(),
         vec![CODE, l[0], l[1], l[2]]
     );
+}
+
+#[test]
+fn excluded_speculative_seeds_are_rejected() {
+    // entry: call F; ret.  F: ret.  A, B: mov eax, k; ret (vtable seeds).
+    let (code, l) = asm(|a, _| {
+        let mut f: Vec<CodeLabel> = (0..3).map(|_| a.create_label()).collect();
+        a.call(f[0]).unwrap();
+        a.ret().unwrap();
+        for (i, lab) in f.iter_mut().enumerate() {
+            a.set_label(lab).unwrap();
+            a.mov(eax, i as u32).unwrap();
+            a.ret().unwrap();
+        }
+        f
+    });
+    let data = dwords(&[l[1], l[2], 0]);
+    let image = img(code, data);
+    let all = discover(&image, &[], &[]);
+    assert_eq!(function_starts(&all), vec![CODE, l[0], l[1], l[2]]);
+    assert_eq!(all.rejected_seeds, 0);
+    // Excluding a seed rejects it; definite entries (the image entry, a
+    // direct call target) are never excluded.
+    let p = discover_excluding(&image, &[], &[], &[l[1], CODE, l[0]]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0], l[2]]);
+    assert_eq!(p.rejected_seeds, 1);
 }
 
 #[test]

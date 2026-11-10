@@ -86,6 +86,7 @@ fn function_flags_dead_at_ret_unless_profile_says_live_out() {
         xbe_sha1: "00".into(),
         code_sections: vec![],
         extra_entries: vec![],
+        exclude_functions: vec![],
         functions: BTreeMap::from([(
             VA,
             FuncInfo {

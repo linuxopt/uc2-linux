@@ -4,8 +4,9 @@
 //! definite seeds (entry, extra entries, hints, and every direct call target
 //! reached from definite or accepted code) plus speculative seeds (vtable
 //! runs in data, code-pointing immediates) that sit at a function-boundary
-//! position, not inside definite code, and survive trial decoding without
-//! an invalid or implausible instruction.
+//! position, not inside definite code, are not excluded by the caller (the
+//! profile's `exclude_functions`), and survive trial decoding without an
+//! invalid or implausible instruction.
 //! Phase 2 builds every function's CFG against that final entry set. All
 //! sets are ordered, so the result does not depend on seed order.
 
@@ -263,6 +264,8 @@ struct Found {
 struct Ctx<'a> {
     img: &'a dyn Image,
     thunk: Range<u32>,
+    /// Speculative seeds never accepted.
+    exclude: BTreeSet<u32>,
 }
 
 impl Ctx<'_> {
@@ -417,7 +420,11 @@ impl Ctx<'_> {
             if entries.contains(&s) || rejected.contains(&s) {
                 continue;
             }
-            if tables.overlaps(s, 1) || inside_definite(s) || !self.at_boundary(s) {
+            if self.exclude.contains(&s)
+                || tables.overlaps(s, 1)
+                || inside_definite(s)
+                || !self.at_boundary(s)
+            {
                 rejected.insert(s);
                 continue;
             }
@@ -587,9 +594,22 @@ impl Ctx<'_> {
 /// Finds every function and basic block reachable from the image entry,
 /// `extra_entries`, `hints`, and accepted speculative seeds.
 pub fn discover(img: &dyn Image, extra_entries: &[u32], hints: &[u32]) -> Program {
+    discover_excluding(img, extra_entries, hints, &[])
+}
+
+/// [`discover`] with the speculative seeds in `exclude` always rejected
+/// (counted in [`Program::rejected_seeds`] when tried); definite entries
+/// (image entry, extra entries, hints, direct call targets) are kept.
+pub fn discover_excluding(
+    img: &dyn Image,
+    extra_entries: &[u32],
+    hints: &[u32],
+    exclude: &[u32],
+) -> Program {
     let cx = Ctx {
         img,
         thunk: img.kernel_thunk(),
+        exclude: exclude.iter().copied().collect(),
     };
     let definite: BTreeSet<u32> = std::iter::once(img.entry())
         .chain(extra_entries.iter().copied())

@@ -14,6 +14,10 @@ pub struct Profile {
     pub xbe_sha1: String,
     pub code_sections: Vec<String>,
     pub extra_entries: Vec<u32>,
+    /// Speculative function seeds never accepted (known false positives,
+    /// e.g. data constants that point inside instructions). Definite
+    /// entries are not affected.
+    pub exclude_functions: Vec<u32>,
     pub functions: BTreeMap<u32, FuncInfo>,
 }
 
@@ -43,6 +47,8 @@ struct Raw {
     code_sections: Vec<String>,
     #[serde(default)]
     extra_entries: Vec<u32>,
+    #[serde(default)]
+    exclude_functions: Vec<u32>,
     #[serde(default)]
     functions: BTreeMap<String, RawFunc>,
 }
@@ -75,6 +81,7 @@ impl Profile {
             xbe_sha1: raw.xbe_sha1.to_lowercase(),
             code_sections: raw.code_sections,
             extra_entries: raw.extra_entries,
+            exclude_functions: raw.exclude_functions,
             functions,
         })
     }
@@ -130,6 +137,7 @@ name = "T"
 xbe_sha1 = "ABCD"
 code_sections = [".text"]
 extra_entries = [0x401000]
+exclude_functions = [0x402000, 0x403000]
 [functions."0x00123456"]
 name = "foo"
 flags_live_out = true
@@ -137,6 +145,7 @@ flags_live_out = true
         let p = Profile::parse(t, Path::new("x")).unwrap();
         assert_eq!(p.xbe_sha1, "abcd");
         assert_eq!(p.extra_entries, vec![0x401000]);
+        assert_eq!(p.exclude_functions, vec![0x402000, 0x403000]);
         assert_eq!(
             p.functions[&0x123456],
             FuncInfo {

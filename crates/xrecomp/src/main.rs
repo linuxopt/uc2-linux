@@ -95,7 +95,12 @@ fn discover(path: &Path, hints: Option<&Path>, census: Option<&Path>) -> Result<
     let (x, profile) = open_game(path)?;
     let hints = read_hints(hints)?;
     let img = XbeImage::new(&x, &profile);
-    let p = xrecomp::discover::discover(&img, &profile.extra_entries, &hints);
+    let p = xrecomp::discover::discover_excluding(
+        &img,
+        &profile.extra_entries,
+        &hints,
+        &profile.exclude_functions,
+    );
     let blocks = p.functions.values().map(|f| f.blocks.len()).sum::<usize>();
     let insts = p
         .functions
@@ -129,7 +134,12 @@ fn lift(
     let (x, profile) = open_game(path)?;
     let hints = read_hints(hints)?;
     let img = XbeImage::new(&x, &profile);
-    let p = xrecomp::discover::discover(&img, &profile.extra_entries, &hints);
+    let p = xrecomp::discover::discover_excluding(
+        &img,
+        &profile.extra_entries,
+        &hints,
+        &profile.exclude_functions,
+    );
     let cx = xrecomp::lift::LiftCtx {
         kernel_thunk: xrecomp::image::Image::kernel_thunk(&img),
         kernel_slots: xrecomp::lift::kernel_slots_from_xbe(&x),

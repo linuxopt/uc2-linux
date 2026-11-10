@@ -120,6 +120,7 @@ mod tests {
             xbe_sha1: "00".into(),
             code_sections: vec![".text".into()],
             extra_entries: vec![],
+            exclude_functions: vec![],
             functions: BTreeMap::new(),
         };
         let img = XbeImage::new(&x, &p);

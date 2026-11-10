@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::time::Instant;
-use xrecomp::discover::discover;
+use xrecomp::discover::discover_excluding;
 use xrecomp::image::{Image, XbeImage};
 use xrecomp::lift::{LiftCtx, kernel_slots_from_xbe, lift_function};
 use xrecomp::profile::{Profile, profiles_dir};
@@ -21,7 +21,12 @@ fn real_lift() {
         .unwrap()
         .unwrap();
     let img = XbeImage::new(&x, &profile);
-    let p = discover(&img, &profile.extra_entries, &[]);
+    let p = discover_excluding(
+        &img,
+        &profile.extra_entries,
+        &[],
+        &profile.exclude_functions,
+    );
     let cx = LiftCtx {
         kernel_thunk: img.kernel_thunk(),
         kernel_slots: kernel_slots_from_xbe(&x),
