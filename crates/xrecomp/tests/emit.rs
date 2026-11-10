@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use xrecomp::discover::{Program, discover};
-use xrecomp::emit::emit;
+use xrecomp::emit::{emit, emit_with_threads};
 use xrecomp::image::TestImage;
 use xrecomp::lift::LiftCtx;
 use xrecomp::profile::{FuncInfo, Profile};
@@ -240,4 +240,86 @@ fn cli_unimplemented_instruction_exits_3_but_writes_output() {
         serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
     assert_eq!(rep["unimpl"]["Into"], 1);
     assert!(rep["xbe_sha1"].as_str().unwrap().len() == 40);
+}
+
+// ---- review fixes ---------------------------------------------------------------------
+
+#[test]
+fn one_thread_and_eight_threads_write_identical_files() {
+    let p = big_program();
+    let prof = profile_with(CODE + 5 * N, "named_fn");
+    let cx = LiftCtx {
+        profile: Some(&prof),
+        check_ret: true,
+        ..LiftCtx::default()
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    let ra = emit_with_threads(&p, &cx, &a, 300, Some(1)).unwrap();
+    let cx2 = LiftCtx {
+        profile: Some(&prof),
+        check_ret: true,
+        ..LiftCtx::default()
+    };
+    let rb = emit_with_threads(&p, &cx2, &b, 300, Some(8)).unwrap();
+    assert_eq!(ra, rb);
+    assert_eq!(listing(&a), listing(&b));
+}
+
+#[test]
+fn only_exact_generated_names_are_removed() {
+    let p = big_program();
+    let cx = LiftCtx::default();
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("o");
+    std::fs::create_dir(&out).unwrap();
+    for keep in [
+        "shard_notes.c",
+        "shard_12345.c",
+        "shard_001.c",
+        "functions.c.bak",
+    ] {
+        std::fs::write(out.join(keep), "mine").unwrap();
+    }
+    for stale in [
+        "shard_0007.c",
+        "report.json.123.4.tmp",
+        "shard_0001.c.9.0.tmp",
+    ] {
+        std::fs::write(out.join(stale), "old").unwrap();
+    }
+    emit(&p, &cx, &out, 1000).unwrap();
+    let l = listing(&out);
+    for keep in [
+        "shard_notes.c",
+        "shard_12345.c",
+        "shard_001.c",
+        "functions.c.bak",
+    ] {
+        assert_eq!(l[keep], b"mine", "{keep}");
+    }
+    for gone in [
+        "shard_0007.c",
+        "report.json.123.4.tmp",
+        "shard_0001.c.9.0.tmp",
+    ] {
+        assert!(!l.contains_key(gone), "{gone} survived");
+    }
+}
+
+#[test]
+fn failed_write_leaves_no_temp_file() {
+    let p = big_program();
+    let cx = LiftCtx::default();
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("o");
+    // A directory where a generated file belongs makes the rename fail.
+    std::fs::create_dir_all(out.join("functions.c")).unwrap();
+    assert!(emit(&p, &cx, &out, 1000).is_err());
+    let tmps: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(tmps.is_empty(), "{tmps:?}");
 }

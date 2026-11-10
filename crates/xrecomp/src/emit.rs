@@ -21,6 +21,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmitReport {
@@ -63,20 +64,54 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> EmitError + '_ {
     }
 }
 
+/// Writes `data` to a uniquely named `<name>.<pid>.<n>.tmp` beside `path`
+/// and renames it into place; the temp file never outlives a failure.
 fn write_atomic(path: &Path, data: &str) -> Result<(), EmitError> {
+    static N: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, data).map_err(io_err(&tmp))?;
-    std::fs::rename(&tmp, path).map_err(io_err(path))
+    let r = std::fs::write(&tmp, data)
+        .map_err(io_err(&tmp))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(io_err(path)));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
-fn is_generated(name: &str) -> bool {
-    (name.starts_with("shard_") && name.ends_with(".c"))
+/// Exactly the names `emit` writes: `shard_` + 4 digits + `.c`, `functions.c`,
+/// `symbols.tsv`, `report.json`, `cflags.txt`.
+fn is_final_name(name: &str) -> bool {
+    let shard = name
+        .strip_prefix("shard_")
+        .and_then(|r| r.strip_suffix(".c"))
+        .is_some_and(|d| d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit()));
+    shard
         || matches!(
             name,
             "functions.c" | "symbols.tsv" | "report.json" | "cflags.txt"
         )
+}
+
+/// A generated name or a leftover `<generated name>.<digits>.<digits>.tmp`.
+fn is_generated(name: &str) -> bool {
+    if is_final_name(name) {
+        return true;
+    }
+    let Some(r) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut it = r.rsplitn(3, '.');
+    match (it.next(), it.next(), it.next()) {
+        (Some(n), Some(pid), Some(base)) => digits(n) && digits(pid) && is_final_name(base),
+        _ => false,
+    }
 }
 
 /// One thread's lifted functions and its unimplemented-instruction counts.
@@ -84,14 +119,29 @@ type Chunk = (Vec<Result<String, EmitError>>, BTreeMap<String, u64>);
 
 /// Lifts `funcs` on all cores. Each thread has its own [`LiftCtx`]; the
 /// histograms are merged into `cx.unimpl`. Results are in input order.
-fn lift_all(p: &Program, funcs: &[&Function], cx: &LiftCtx) -> Result<Vec<String>, EmitError> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(funcs.len().div_ceil(64).max(1));
+fn lift_all(
+    p: &Program,
+    funcs: &[&Function],
+    cx: &LiftCtx,
+    threads: Option<usize>,
+) -> Result<Vec<String>, EmitError> {
+    let threads = threads.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(funcs.len().div_ceil(64).max(1))
+    });
+    let threads = threads.max(1);
     let chunk = funcs.len().div_ceil(threads).max(1);
     // `cx` itself is not Sync (RefCell); share its plain fields.
-    let (thunk, slots, profile, check_ret) =
-        (&cx.kernel_thunk, &cx.kernel_slots, cx.profile, cx.check_ret);
+    // Exhaustive, so a new LiftCtx field cannot be silently dropped.
+    let LiftCtx {
+        kernel_thunk: thunk,
+        kernel_slots: slots,
+        profile,
+        check_ret,
+        unimpl: _,
+    } = cx;
+    let (profile, check_ret) = (*profile, *check_ret);
     let results: Vec<Chunk> = std::thread::scope(|s| {
         let handles: Vec<_> = funcs
             .chunks(chunk)
@@ -102,7 +152,7 @@ fn lift_all(p: &Program, funcs: &[&Function], cx: &LiftCtx) -> Result<Vec<String
                         kernel_slots: slots.clone(),
                         profile,
                         check_ret,
-                        ..LiftCtx::default()
+                        unimpl: Default::default(),
                     };
                     let out = part
                         .iter()
@@ -137,11 +187,23 @@ fn lift_all(p: &Program, funcs: &[&Function], cx: &LiftCtx) -> Result<Vec<String
 
 /// Writes `p` to `out` in shards of `shard` functions. See the module docs.
 pub fn emit(p: &Program, cx: &LiftCtx, out: &Path, shard: usize) -> Result<EmitReport, EmitError> {
+    emit_with_threads(p, cx, out, shard, None)
+}
+
+/// [`emit`] with a forced lifting thread count (`None`: by core count).
+/// The output does not depend on it.
+pub fn emit_with_threads(
+    p: &Program,
+    cx: &LiftCtx,
+    out: &Path,
+    shard: usize,
+    threads: Option<usize>,
+) -> Result<EmitReport, EmitError> {
     if shard == 0 {
         return Err(EmitError::ZeroShard);
     }
     let funcs: Vec<&Function> = p.functions.values().collect();
-    let texts = lift_all(p, &funcs, cx)?;
+    let texts = lift_all(p, &funcs, cx, threads)?;
 
     std::fs::create_dir_all(out).map_err(io_err(out))?;
     for e in std::fs::read_dir(out).map_err(io_err(out))? {
