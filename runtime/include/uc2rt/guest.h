@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <xmmintrin.h>
+#include <emmintrin.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,9 +28,12 @@ typedef struct GuestContext {
   uint32_t eflags_rest;          /* non-status EFLAGS bits for pushfd/popfd */
   long double st[8]; uint32_t ftop; uint16_t fcw, fsw, ftw;   /* ST(i) = st[(ftop+i)&7] */
   /* ftw: FXSAVE abridged tag byte: bit p = 1 <=> physical x87 register p is
-   * non-empty (MMX write: 0xFF; emms: 0x00). */
-  uc2_xmm xmm[8]; uint32_t mxcsr;
-  uint64_t mm[8];
+   * non-empty (MMX instruction: 0xFF; emms: 0x00).
+   * MMi is bytes 0-7 of st[i] (physical register i), see the SSE/MMX
+   * helpers. */
+  uc2_xmm xmm[8];
+  uint32_t mxcsr;                /* as last loaded; the sticky flags live in the host MXCSR */
+  uint64_t mm[8];                /* reserved, unused (MMX aliases st[], R39) */
   uint32_t fs_base;
   uint32_t eip;                  /* last popped return address / fault address */
 } GuestContext;
@@ -608,6 +612,215 @@ void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got);
 
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;
+
+/* ---- SSE/MMX helpers ------------------------------------------------------
+ * SSE: every operation that depends on MXCSR (arithmetic, sqrt, rcp, rsqrt,
+ * min/max, compares, conversions) is the host instruction itself, as
+ * volatile inline asm on register operands (so the compiler can neither
+ * fold it nor move it across an ldmxcsr), with the host MXCSR = the guest
+ * MXCSR. Rounding, FTZ, DAZ, NaN selection and the rcp/rsqrt
+ * approximations are therefore the host's (the reference CPU, R38/R41).
+ * Memory operands are loaded first (loads raise no SSE exceptions, and DAZ
+ * applies to the operand in the register form just the same).
+ *
+ * MXCSR (R40): the sticky exception flags (bits 0-5) accumulate in the host
+ * MXCSR, where the host instructions set them; ctx->mxcsr is the value last
+ * loaded (ldmxcsr, a context load). stmxcsr stores the host MXCSR; whoever
+ * exposes guest state (the runtime at context switches, the difftest runner
+ * after a case) reads it with _mm_getcsr. ldmxcsr of a value with any of
+ * bits 16-31 set raises #GP (uc2_unimpl "ldmxcsr #GP"), as on the P3 (the
+ * host would accept AMD's bit 17, MM). DAZ (bit 6) is accepted, following
+ * the host; a P3 has no DAZ and raises #GP.
+ *
+ * Alignment: a 128-bit memory operand of a legacy SSE instruction other than
+ * movups must be 16-byte aligned or the instruction raises #GP
+ * (uc2_sse_align16 calls uc2_unimpl "#GP misaligned").
+ *
+ * MMX (R39): MMi is physical x87 register i: bytes 0-7 of ctx->st[i]
+ * (whatever TOP is), read and written with memcpy, never as a long double.
+ * A write also sets bytes 8-9 (sign and exponent) to 0xFFFF. Every MMX
+ * instruction (any instruction with an MMX register operand) sets TOP = 0
+ * and tags all registers valid (uc2_mmx_enter); emms tags them all empty
+ * and, as the host (AMD) does, sets TOP = 0. The integer operations run as
+ * SSE2 intrinsics on the low 64 bits of an XMM value (uc2_mm_v/uc2_mm_q):
+ * host MMX instructions would clobber the host x87 stack that the x87
+ * lifting computes on. */
+
+/* XMM register values. */
+static inline __m128 uc2_xmm_ld(const GuestContext *c, uint32_t i) {
+  return _mm_loadu_ps(c->xmm[i].f);
+}
+static inline void uc2_xmm_st(GuestContext *c, uint32_t i, __m128 v) {
+  _mm_storeu_ps(c->xmm[i].f, v);
+}
+/* Guest memory operands as XMM values: 128 bits (any alignment), 32 bits
+ * into lane 0 and 64 bits into lanes 0-1 (the other lanes zero). */
+static inline __m128 uc2_ld128(uint32_t a) {
+  return _mm_loadu_ps((const float *)(const void *)(uc2_mem + a));
+}
+static inline __m128 uc2_ld32ps(uint32_t a) {
+  return _mm_castsi128_ps(_mm_cvtsi32_si128((int)M32(a)));
+}
+static inline __m128 uc2_ld64ps(uint32_t a) {
+  return _mm_castsi128_ps(_mm_cvtsi64_si128((long long)M64(a)));
+}
+static inline uc2_xmm uc2_ldx(uint32_t a) {
+  uc2_xmm v;
+  memcpy(&v, uc2_mem + a, 16);
+  return v;
+}
+static inline void uc2_stx(uint32_t a, uc2_xmm v) {
+  memcpy(uc2_mem + a, &v, 16);
+}
+static inline void uc2_sse_align16(GuestContext *c, uint32_t addr, uint32_t a) {
+  if (__builtin_expect(a & 15u, 0)) uc2_unimpl(c, addr, "#GP misaligned");
+}
+
+static inline void uc2_sse_ldmxcsr(GuestContext *c, uint32_t addr, uint32_t v) {
+  if (__builtin_expect(v & 0xFFFF0000u, 0)) {
+    uc2_unimpl(c, addr, "ldmxcsr #GP");
+    return;
+  }
+  c->mxcsr = v;
+  uc2_set_host_mxcsr(v);
+}
+static inline uint32_t uc2_sse_stmxcsr(void) {
+  return _mm_getcsr();
+}
+
+/* uc2_sse_<insn>(d, s): the instruction with destination d and source s;
+ * scalar forms keep d's lanes 1-3. */
+#define UC2_SSE_OP(insn)                                                 \
+  static inline __m128 uc2_sse_##insn(__m128 d, __m128 s) {              \
+    __asm__ volatile(#insn " %1, %0" : "+x"(d) : "x"(s));                \
+    return d;                                                            \
+  }
+UC2_SSE_OP(addps) UC2_SSE_OP(addss) UC2_SSE_OP(subps) UC2_SSE_OP(subss)
+UC2_SSE_OP(mulps) UC2_SSE_OP(mulss) UC2_SSE_OP(divps) UC2_SSE_OP(divss)
+UC2_SSE_OP(maxps) UC2_SSE_OP(maxss) UC2_SSE_OP(minps) UC2_SSE_OP(minss)
+UC2_SSE_OP(sqrtps) UC2_SSE_OP(sqrtss) UC2_SSE_OP(rcpps) UC2_SSE_OP(rcpss)
+UC2_SSE_OP(rsqrtps) UC2_SSE_OP(rsqrtss)
+#undef UC2_SSE_OP
+
+/* cmpps/cmpss with predicate imm & 7 (EQ LT LE UNORD NEQ NLT NLE ORD); the
+ * switch folds away for a constant imm. */
+#define UC2_SSE_CMP(insn)                                                          \
+  static inline __m128 uc2_sse_##insn(__m128 d, __m128 s, uint32_t imm) {          \
+    switch (imm & 7u) {                                                            \
+    case 0: __asm__ volatile(#insn " $0, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    case 1: __asm__ volatile(#insn " $1, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    case 2: __asm__ volatile(#insn " $2, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    case 3: __asm__ volatile(#insn " $3, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    case 4: __asm__ volatile(#insn " $4, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    case 5: __asm__ volatile(#insn " $5, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    case 6: __asm__ volatile(#insn " $6, %1, %0" : "+x"(d) : "x"(s)); break;       \
+    default: __asm__ volatile(#insn " $7, %1, %0" : "+x"(d) : "x"(s)); break;      \
+    }                                                                              \
+    return d;                                                                      \
+  }
+UC2_SSE_CMP(cmpps) UC2_SSE_CMP(cmpss)
+#undef UC2_SSE_CMP
+
+/* comiss/ucomiss d, s: ZF, PF, CF as EFLAGS bits 6, 2, 0 (OF SF AF are 0). */
+#define UC2_SSE_COMI(insn)                                                         \
+  static inline uint32_t uc2_sse_##insn(__m128 d, __m128 s) {                      \
+    uint8_t z, p, cf;                                                              \
+    __asm__ volatile(#insn " %4, %3\n\tsetz %0\n\tsetp %1\n\tsetc %2"              \
+                     : "=q"(z), "=q"(p), "=q"(cf) : "x"(d), "x"(s) : "cc");        \
+    return ((uint32_t)z << 6) | ((uint32_t)p << 2) | (uint32_t)cf;                 \
+  }
+UC2_SSE_COMI(comiss) UC2_SSE_COMI(ucomiss)
+#undef UC2_SSE_COMI
+
+/* Conversions. The packed integer forms run cvtps2dq/cvttps2dq/cvtdq2ps on
+ * the two lanes with lanes 2-3 zeroed (which convert exactly, raising
+ * nothing): the host's cvtps2pi & co. would write an MMX register. */
+static inline int32_t uc2_sse_cvtss2si(__m128 s) {
+  int32_t r;
+  __asm__ volatile("cvtss2si %1, %0" : "=r"(r) : "x"(s));
+  return r;
+}
+static inline int32_t uc2_sse_cvttss2si(__m128 s) {
+  int32_t r;
+  __asm__ volatile("cvttss2si %1, %0" : "=r"(r) : "x"(s));
+  return r;
+}
+static inline __m128 uc2_sse_cvtsi2ss(__m128 d, int32_t v) {
+  __asm__ volatile("cvtsi2ssl %1, %0" : "+x"(d) : "r"(v));
+  return d;
+}
+static inline uint64_t uc2_sse_cvtps2pi(__m128 s) {
+  __m128i r, lo = _mm_move_epi64(_mm_castps_si128(s));
+  __asm__ volatile("cvtps2dq %1, %0" : "=x"(r) : "x"(lo));
+  return (uint64_t)_mm_cvtsi128_si64(r);
+}
+static inline uint64_t uc2_sse_cvttps2pi(__m128 s) {
+  __m128i r, lo = _mm_move_epi64(_mm_castps_si128(s));
+  __asm__ volatile("cvttps2dq %1, %0" : "=x"(r) : "x"(lo));
+  return (uint64_t)_mm_cvtsi128_si64(r);
+}
+/* cvtpi2ps: lanes 0-1 := the two int32 of v, lanes 2-3 from d. */
+static inline __m128 uc2_sse_cvtpi2ps(__m128 d, uint64_t v) {
+  __m128 r;
+  __asm__ volatile("cvtdq2ps %1, %0" : "=x"(r) : "x"(_mm_cvtsi64_si128((long long)v)));
+  return _mm_shuffle_ps(r, d, 0xE4);
+}
+
+/* MMX registers. */
+static inline uint64_t uc2_mm_get(const GuestContext *c, uint32_t i) {
+  uint64_t v;
+  memcpy(&v, &c->st[i], 8);
+  return v;
+}
+static inline void uc2_mm_set(GuestContext *c, uint32_t i, uint64_t v) {
+  static const uint8_t ones[2] = {0xFF, 0xFF};
+  memcpy(&c->st[i], &v, 8);
+  memcpy((uint8_t *)&c->st[i] + 8, ones, 2);
+}
+static inline void uc2_mmx_enter(GuestContext *c) {
+  c->ftop = 0;
+  c->ftw = 0xFF;
+}
+static inline void uc2_mmx_emms(GuestContext *c) {
+  c->ftop = 0;
+  c->ftw = 0;
+}
+/* A 64-bit MMX value as the low half of an XMM integer value and back. */
+static inline __m128i uc2_mm_v(uint64_t v) {
+  return _mm_cvtsi64_si128((long long)v);
+}
+static inline uint64_t uc2_mm_q(__m128i v) {
+  return (uint64_t)_mm_cvtsi128_si64(v);
+}
+/* pack*: d's elements saturated into the low half, s's into the high half. */
+static inline __m128i uc2_mmx_packsswb(__m128i d, __m128i s) {
+  __m128i x = _mm_unpacklo_epi64(d, s);
+  return _mm_packs_epi16(x, x);
+}
+static inline __m128i uc2_mmx_packssdw(__m128i d, __m128i s) {
+  __m128i x = _mm_unpacklo_epi64(d, s);
+  return _mm_packs_epi32(x, x);
+}
+static inline __m128i uc2_mmx_packuswb(__m128i d, __m128i s) {
+  __m128i x = _mm_unpacklo_epi64(d, s);
+  return _mm_packus_epi16(x, x);
+}
+/* punpckh*: interleave the high halves of the 64-bit d and s. */
+static inline __m128i uc2_mmx_punpckhbw(__m128i d, __m128i s) {
+  return _mm_srli_si128(_mm_unpacklo_epi8(d, s), 8);
+}
+static inline __m128i uc2_mmx_punpckhwd(__m128i d, __m128i s) {
+  return _mm_srli_si128(_mm_unpacklo_epi16(d, s), 8);
+}
+static inline __m128i uc2_mmx_punpckhdq(__m128i d, __m128i s) {
+  return _mm_srli_si128(_mm_unpacklo_epi32(d, s), 8);
+}
+/* maskmovq: the bytes of v whose byte in m has its top bit set, to guest
+ * address a. */
+static inline void uc2_mmx_maskmovq(uint32_t a, uint64_t v, uint64_t m) {
+  for (uint32_t k = 0; k < 8; k++)
+    if ((m >> (8 * k + 7)) & 1u) M8(a + k) = (uint8_t)(v >> (8 * k));
+}
 
 #ifdef __cplusplus
 }
