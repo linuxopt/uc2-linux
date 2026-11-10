@@ -6,6 +6,8 @@
  * FXSAVE image <-> GuestContext:
  *   FCW/FSW: bytes 0/2. ctx->fsw keeps the whole FSW; its TOP field is
  *     ignored on output, ctx->ftop (= (FSW >> 11) & 7) is authoritative.
+ *     The output FSW is uc2_x87_fsw(ctx): the host's exception flags folded
+ *     in (the host FSW is cleared before the case runs).
  *   FTW: byte 4 is the abridged tag byte (bit p set <=> physical register p
  *     is non-empty); ctx->ftw holds exactly that byte (upper 8 bits zero)
  *     and is written back unchanged in encoding.
@@ -78,7 +80,11 @@ static void run(const dt_case *c, uint32_t index, dt_result *r) {
   ctx.fs_base = c->fs_base;
   uc2_set_host_fcw(ctx.fcw);
   uc2_set_host_mxcsr(ctx.mxcsr);
+  /* The host FSW accumulates the case's exception flags (guest.h, x87
+   * helpers): start it clear, fold it into the result FSW afterwards. */
+  uc2_fpu_fnclex();
   uc2dt_case_fns[index](&ctx);
+  ctx.fsw = uc2_x87_fsw(&ctx);
   store_ctx(&r->cpu, &ctx, &c->cpu);
   dt_record_diffs(r, data, stack, &snap);
 }

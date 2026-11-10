@@ -14,6 +14,10 @@ pub const CODE: u32 = 0x0030_0000;
 pub const PAGE: u32 = 0x1_0000;
 /// EFLAGS status bits plus DF (CF PF AF ZF SF DF OF).
 pub const STATUS_FLAGS: u32 = 0xCD5;
+/// FSW bits compared by default: everything but C1 (bit 9; the lifter
+/// emulates it only where it is cheap, see `guest.h`) and TOP (bits 11-13,
+/// compared as `FTOP`).
+pub const DEFAULT_FSW_MASK: u16 = !(0x0200 | 0x3800);
 
 /// Guest CPU state: GPRs in `EAX ECX EDX EBX ESP EBP ESI EDI` order, EFLAGS,
 /// and an FXSAVE image (FCW @0, FSW @2, abridged FTW @4, MXCSR @24, ST(i)
@@ -95,6 +99,12 @@ pub struct Case {
     pub flags_mask: u32,
     /// Allowed distance in units in the last place for ST(i); 0 = bit-exact.
     pub fp_ulps: u32,
+    /// FSW bits compared: `(native ^ lifted) & fsw_mask` (TOP is always
+    /// compared, as `FTOP`). Default [`DEFAULT_FSW_MASK`].
+    pub fsw_mask: u16,
+    /// Data/stack bytes `(addr, len)` not compared (e.g. the FPU
+    /// instruction pointer fields of an `fnstenv` image).
+    pub mem_ignore: Vec<(u32, u32)>,
     /// The code is expected to fault natively; the lifted run must then end
     /// with the same status. Without it, a native fault is a mismatch.
     pub expect_fault: bool,
@@ -173,6 +183,8 @@ pub fn case_from_bytes(name: &str, code: Vec<u8>) -> Case {
         init,
         mem: Vec::new(),
         fp_ulps: 0,
+        fsw_mask: DEFAULT_FSW_MASK,
+        mem_ignore: Vec::new(),
         expect_fault: false,
     }
 }

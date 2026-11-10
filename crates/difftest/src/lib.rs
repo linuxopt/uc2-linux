@@ -5,7 +5,8 @@
 //! process (`harness/native32.c`, `harness/native32_tramp.S`) and as C from
 //! the lifter in a 64-bit process (`harness/lifted_main.c`) — and compares
 //! GPRs, `EFLAGS & flags_mask`, the data and stack pages (the runners report
-//! only changed dwords), x87 (FCW, TOP, C0–C3, tag byte, non-empty ST(i)),
+//! only changed dwords, minus [`Case::mem_ignore`]), x87 (FCW, TOP,
+//! `FSW & fsw_mask`, tag byte, non-empty ST(i)),
 //! XMM0–7 and MXCSR. A native fault fails the case unless
 //! [`Case::expect_fault`] is set, in which case the lifted run must fault
 //! the same way.
@@ -28,8 +29,8 @@ mod compare;
 mod compile;
 
 pub use case::{
-    CODE, Case, CpuState, DATA, PAGE, STACK, STATUS_FLAGS, case_from_asm, case_from_bytes,
-    default_flags_mask,
+    CODE, Case, CpuState, DATA, DEFAULT_FSW_MASK, PAGE, STACK, STATUS_FLAGS, case_from_asm,
+    case_from_bytes, default_flags_mask,
 };
 pub use compare::Mismatch;
 pub use compile::{fs_segment_available, native_available};

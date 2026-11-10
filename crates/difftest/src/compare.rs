@@ -9,7 +9,7 @@ use std::fmt;
 pub struct Mismatch {
     pub case: String,
     /// `EAX`, `EFLAGS.ZF`, `mem[0x00108004]`, `ST(0)`, `XMM1`, `MXCSR.flags`,
-    /// `FTOP`, `FSW.C1`, `FTW`, `FCW`, `MXCSR.control`, `status`,
+    /// `FTOP`, `FSW.C1` (`FSW.IE` … `FSW.B`), `FTW`, `FCW`, `MXCSR.control`, `status`,
     /// `native status`, `mem`.
     pub field: String,
     pub native: String,
@@ -30,6 +30,12 @@ impl fmt::Display for Mismatch {
 const MEM_REPORT_LIMIT: usize = 32;
 
 const GPR: [&str; 8] = ["EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"];
+
+/// FSW bit names (11-13 are TOP).
+const FSW_BITS: [&str; 16] = [
+    "IE", "DE", "ZE", "OE", "UE", "PE", "SF", "ES", "C0", "C1", "C2", "TOP", "TOP", "TOP", "C3",
+    "B",
+];
 
 fn eflags_bit_name(bit: u32) -> String {
     match bit {
@@ -106,6 +112,18 @@ impl Out<'_> {
     }
 }
 
+/// Bit mask of the bytes of the dword at `a` that `c.mem_ignore` excludes.
+fn ignored_bytes(c: &Case, a: u32) -> u32 {
+    (0..4u32)
+        .filter(|k| {
+            let b = a.wrapping_add(*k) as u64;
+            c.mem_ignore
+                .iter()
+                .any(|&(s, len)| b >= s as u64 && b < s as u64 + len as u64)
+        })
+        .fold(0, |m, k| m | 0xFF << (8 * k))
+}
+
 /// Mismatches between the native outcome `n` and lifted outcome `l`.
 /// `note` (e.g. unimplemented instructions) is appended to a lifted status.
 pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) -> Vec<Mismatch> {
@@ -153,12 +171,12 @@ pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) ->
     let (nc, lc) = (&n.cpu, &l.cpu);
     o.cmp("FCW", nc.fcw(), lc.fcw(), |v| format!("{v:#06x}"));
     o.cmp("FTOP", nc.ftop(), lc.ftop(), |v| v.to_string());
-    for (bit, cc) in [(8, "C0"), (9, "C1"), (10, "C2"), (14, "C3")] {
-        o.cmp(
-            &format!("FSW.{cc}"),
-            nc.fsw() >> bit & 1,
-            lc.fsw() >> bit & 1,
-            |v| v.to_string(),
+    let fsw_diff = (nc.fsw() ^ lc.fsw()) & c.fsw_mask & !0x3800;
+    for bit in (0..16).filter(|b| fsw_diff >> b & 1 != 0) {
+        o.push(
+            format!("FSW.{}", FSW_BITS[bit]),
+            (nc.fsw() >> bit & 1).to_string(),
+            (lc.fsw() >> bit & 1).to_string(),
         );
     }
     o.cmp("FTW", nc.ftw(), lc.ftw(), |v| format!("{v:#04x}"));
@@ -189,14 +207,15 @@ pub(crate) fn compare(c: &Case, n: &Outcome, l: &Outcome, note: Option<&str>) ->
     );
 
     // Memory: the changed dwords of either side; a dword one side did not
-    // change still holds its initial value there.
+    // change still holds its initial value there. Bytes in `mem_ignore` are
+    // not compared.
     let mut differing = 0usize;
     let addrs: BTreeSet<u32> = n.mem.keys().chain(l.mem.keys()).copied().collect();
     for a in addrs {
         let (nd, ld) = (n.mem.get(&a), l.mem.get(&a));
         let init = nd.or(ld).map(|&(before, _)| before).unwrap_or_default();
         let (wn, wl) = (nd.map_or(init, |d| d.1), ld.map_or(init, |d| d.1));
-        if wn == wl {
+        if (wn ^ wl) & !ignored_bytes(c, a) == 0 {
             continue;
         }
         differing += 1;
@@ -268,6 +287,46 @@ mod tests {
             ),
             ("mem[0x0020effc]", "0x00000007", "0x00000009")
         );
+    }
+
+    #[test]
+    fn fsw_is_compared_under_the_mask() {
+        let mut c = case_from_bytes("f", vec![0x90]);
+        let (n, mut l) = (outcome(&[]), outcome(&[]));
+        // C1 differs: masked by default.
+        l.cpu.set_fsw(0x0200);
+        assert!(compare(&c, &n, &l, None).is_empty());
+        c.fsw_mask |= 0x0200;
+        let m = compare(&c, &n, &l, None);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].field, "FSW.C1");
+        // Exception flags, SF, ES, B and C0/C2/C3 are compared by default.
+        let c = case_from_bytes("f", vec![0x90]);
+        l.cpu.set_fsw(0xC5FF);
+        let fields: Vec<String> = compare(&c, &n, &l, None)
+            .into_iter()
+            .map(|m| m.field)
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "FSW.IE", "FSW.DE", "FSW.ZE", "FSW.OE", "FSW.UE", "FSW.PE", "FSW.SF", "FSW.ES",
+                "FSW.C0", "FSW.C2", "FSW.C3", "FSW.B"
+            ]
+        );
+    }
+
+    #[test]
+    fn ignored_memory_bytes_are_not_compared() {
+        let mut c = case_from_bytes("m", vec![0x90]);
+        c.mem_ignore.push((0x0010_8001, 2));
+        let n = outcome(&[(0x0010_8000, 0, 0x00AB_CD00)]);
+        assert!(compare(&c, &n, &outcome(&[]), None).is_empty());
+        // Bytes 0 and 3 of the dword are still compared.
+        let n = outcome(&[(0x0010_8000, 0, 0x0100_0000)]);
+        let m = compare(&c, &n, &outcome(&[]), None);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].field, "mem[0x00108000]");
     }
 
     fn ext(sign: bool, exp: u16, mant: u64) -> [u8; 10] {
