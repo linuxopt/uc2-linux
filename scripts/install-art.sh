@@ -27,8 +27,12 @@ fi
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 art="$data/uc2-native/art"
 mkdir -p -- "$art"
-install -m 0644 -- "$icon" "$art/icon.png"
-echo "installed $art/icon.png"
+if [[ -e "$art/icon.png" && "$(realpath -- "$icon")" == "$(realpath -- "$art/icon.png")" ]]; then
+  echo "icon already installed at $art/icon.png"
+else
+  install -m 0644 -- "$icon" "$art/icon.png"
+  echo "installed $art/icon.png"
+fi
 
 if [[ $# -eq 2 ]]; then
   appimage="$(realpath -- "$2")"
