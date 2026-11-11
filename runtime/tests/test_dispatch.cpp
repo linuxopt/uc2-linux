@@ -113,12 +113,12 @@ UC2_KERNEL(InterlockedCompareExchange) {  // FAST, 3 args
   g_args[0] = a[0]; g_args[1] = a[1]; g_args[2] = a[2];
   return 0x55;
 }
-UC2_KERNEL(DbgPrint) {  // CDECL
+UC2_KERNEL(RtlSnprintf) {  // CDECL (ordinal 361), not a UC2 import
   g_args[0] = a[0]; g_args[1] = a[1];
   return 7;
 }
 UC2_KERNEL(KeQueryInterruptTime) { return 0x1122334455667788ull; }  // STD, 0 args
-UC2_KERNEL(AvSetDisplayMode) {  // ordinal 3, STD 6
+UC2_KERNEL(IoBuildAsynchronousFsdRequest) {  // ordinal 60, STD 6, not a UC2 import
   g_calls++;
   return 0x77;
 }
@@ -192,7 +192,7 @@ TEST_CASE("fastcall_args", "[dispatch]") {
 TEST_CASE("cdecl_pop", "[dispatch]") {
   GuestContext c = make_ctx({0xCCCC0003, 5, 6});
   uint32_t esp = c.r[ESP];
-  uc2_kernel_call(&c, 8);
+  uc2_kernel_call(&c, 361);
   REQUIRE(c.r[ESP] == esp + 4);
   REQUIRE(c.eip == 0xCCCC0003);
   REQUIRE(g_args[0] == 5);
@@ -209,9 +209,9 @@ TEST_CASE("u64_return", "[dispatch]") {
 
 TEST_CASE("unimplemented_export", "[dispatch]") {
   GuestContext c = make_ctx({0xEEEE0005});
-  Child r = run_child([&] { uc2_kernel_call(&c, 1); });  // AvGetSavedDataAddress: no handler
+  Child r = run_child([&] { uc2_kernel_call(&c, 5); });  // DbgBreakPoint: no handler
   REQUIRE(r.exited_with(70));
-  REQUIRE(r.err.find("AvGetSavedDataAddress") != std::string::npos);
+  REQUIRE(r.err.find("DbgBreakPoint") != std::string::npos);
 
   // A data export called as a function, and an ordinal outside the table.
   Child d = run_child([&] { uc2_kernel_call(&c, 156); });  // KeTickCount
@@ -313,14 +313,14 @@ TEST_CASE("sentinel_call", "[dispatch]") {
   GuestContext c = make_ctx({0x11110007, 1, 2, 3, 4, 5, 6});
   uint32_t esp = c.r[ESP];
   g_calls = 0;
-  uc2_call_indirect(&c, KSENTINEL_BASE + 3 * 4);
+  uc2_call_indirect(&c, KSENTINEL_BASE + 60 * 4);
   REQUIRE(g_calls == 1);
   REQUIRE(c.r[EAX] == 0x77);
   REQUIRE(c.eip == 0x11110007);
   REQUIRE(c.r[ESP] == esp + 4 + 6 * 4);
 
   GuestContext j = make_ctx({0x22220008, 1, 2, 3, 4, 5, 6});
-  uc2_jump_indirect(&j, KSENTINEL_BASE + 3 * 4);
+  uc2_jump_indirect(&j, KSENTINEL_BASE + 60 * 4);
   REQUIRE(g_calls == 2);
   REQUIRE(j.eip == 0x22220008);
 }
@@ -441,29 +441,29 @@ TEST_CASE("sentinels", "[dispatch]") {
 
 namespace {
 void init_hw(uint8_t *host, uint32_t va, uint32_t bytes) {
-  REQUIRE(bytes == 8);
+  REQUIRE(bytes == 16);
   REQUIRE(host == uc2_mem + va);
-  REQUIRE(kdata_va(322) == va);  // initializers run outside the kernel lock
-  std::memcpy(host, "HWINFO!!", 8);
+  REQUIRE(kdata_va(321) == va);  // initializers run outside the kernel lock
+  std::memcpy(host, "EEPROMKEY-TEST!!", 16);
 }
 void init_big(uint8_t *host, uint32_t, uint32_t bytes) {
   REQUIRE(bytes == 64);  // size override of KiBugCheckData (20 bytes documented)
   host[63] = 0x5A;
 }
 }  // namespace
-UC2_KDATA(XboxHardwareInfo, 0, init_hw);
+UC2_KDATA(XboxEEPROMKey, 0, init_hw);  // not a UC2 import: no runtime initializer
 UC2_KDATA(KiBugCheckData, 64, init_big);
 
 TEST_CASE("kdata_thunks", "[dispatch]") {
   env();
-  REQUIRE(kdata_has_initializer(322));   // XboxHardwareInfo
+  REQUIRE(kdata_has_initializer(321));   // XboxEEPROMKey
   REQUIRE(kdata_has_initializer(162));   // KiBugCheckData
   REQUIRE_FALSE(kdata_has_initializer(31));   // ExTimerObjectType: none registered
   REQUIRE_FALSE(kdata_has_initializer(160));  // a function export
   REQUIRE_FALSE(kdata_has_initializer(5000));
 
   // Slot i imports ords[i]: a function, three data exports (one twice), a function.
-  const uint32_t ords[] = {160, 322, 31, 162, 322, 187};
+  const uint32_t ords[] = {160, 321, 31, 162, 321, 187};
   const uint32_t thunk = g_stack + 0x2000;
   std::memset(uc2_mem + thunk, 0xEE, sizeof ords);
   init_thunks(thunk, ords, 6);
@@ -475,15 +475,15 @@ TEST_CASE("kdata_thunks", "[dispatch]") {
     REQUIRE(v >= mem::KERNEL_WINDOW);
     REQUIRE(mem::va_to_pa(v) != mem::UNMAPPED);
   }
-  REQUIRE(kdata_va(322) == hw);
+  REQUIRE(kdata_va(321) == hw);
   REQUIRE(kdata_va(160) == 0);
-  REQUIRE(std::memcmp(uc2_mem + hw, "HWINFO!!", 8) == 0);
+  REQUIRE(std::memcmp(uc2_mem + hw, "EEPROMKEY-TEST!!", 16) == 0);
   for (uint32_t i = 0; i < 28; i++) REQUIRE(uc2_mem[tick + i] == 0);  // no initializer: zero-filled (28 bytes)
   REQUIRE(uc2_mem[bug + 63] == 0x5A);
   for (uint32_t i = 0; i < 63; i++) REQUIRE(uc2_mem[bug + i] == 0);
   // The objects do not overlap.
-  REQUIRE((tick >= hw + 8 || hw >= tick + 28));
-  REQUIRE((bug >= hw + 8 || hw >= bug + 64));
+  REQUIRE((tick >= hw + 16 || hw >= tick + 28));
+  REQUIRE((bug >= hw + 16 || hw >= bug + 64));
   REQUIRE((bug >= tick + 28 || tick >= bug + 64));
   // Calling it again keeps the same objects.
   init_thunks(thunk, ords, 6);
