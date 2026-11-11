@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "gpu/display.h"
 #include "hw/mmio.h"
 #include "mem/guest_memory.h"
 
@@ -26,6 +27,7 @@ std::atomic<uint64_t> g_kicks{0};
 std::map<uint32_t, uint64_t> &g_seen = *new std::map<uint32_t, uint64_t>;  // (subch << 16 | method) -> count
 uint32_t g_return = 0;   // subroutine return address (NV2A has one level)
 uint32_t g_sem_offset = 0;  // Kelvin SET_SEMAPHORE_OFFSET
+uint32_t g_clear_color = 0xFF000000u;
 
 // Where Kelvin's back-end semaphore writes land. The semaphore DMA object
 // Direct3D binds covers the dword its device keeps at device+0x30 (its view
@@ -55,6 +57,9 @@ void method(uint32_t subch, uint32_t m, uint32_t data) {
     static int logged = 0;
     if (logged++ < 30) log("gpu: semaphore 0x%08x+0x%x = %u", semaphore_base(), g_sem_offset, data);
   }
+  // The first renderer: the last clear colour is shown at each flip.
+  if (m == 0x1d90) g_clear_color = data;          // Kelvin SET_COLOR_CLEAR_VALUE
+  if (m == 0x0130) display::present_clear(g_clear_color);  // Kelvin FLIP_STALL: a frame is done
   if (g_handler) g_handler(subch, m, data);
 }
 
