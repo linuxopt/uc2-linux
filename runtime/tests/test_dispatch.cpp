@@ -509,9 +509,21 @@ TEST_CASE("bad_registration", "[dispatch]") {
 
 // ---- gated on the real disc -----------------------------------------------------
 
+namespace {
+// $UC2_ISO, with a relative path resolved against the repository root (R13),
+// or "" when unset.
+std::string iso_path() {
+  const char *e = std::getenv("UC2_ISO");
+  if (!e || !*e) return "";
+  fs::path p(e);
+  return (p.is_relative() ? fs::path(UC2_REPO_ROOT_STR) / p : p).string();
+}
+}  // namespace
+
 TEST_CASE("uc2_imports_named", "[dispatch][iso]") {
-  const char *iso = std::getenv("UC2_ISO");
-  if (!iso || !*iso) SKIP("UC2_ISO not set");
+  const std::string iso_s = iso_path();
+  if (iso_s.empty()) SKIP("UC2_ISO not set");
+  const char *iso = iso_s.c_str();
   env();
   char err[512];
   Uc2Disc *d = uc2fs_open(iso, err, sizeof err);
@@ -559,8 +571,9 @@ TEST_CASE("uc2_imports_named", "[dispatch][iso]") {
 // lift in $UC2_LIFT_DIR if given, else lifts the disc with $UC2_XRECOMP (default
 // <repo>/target/release/xrecomp) into a temporary directory.
 TEST_CASE("kernel_call_sites", "[dispatch][iso]") {
-  const char *iso = std::getenv("UC2_ISO");
-  if (!iso || !*iso) SKIP("UC2_ISO not set");
+  const std::string iso_s = iso_path();
+  if (iso_s.empty()) SKIP("UC2_ISO not set");
+  const char *iso = iso_s.c_str();
   fs::path dir;
   bool temp = false;
   if (const char *ld = std::getenv("UC2_LIFT_DIR"); ld && *ld) {

@@ -8,7 +8,15 @@ fn sha1_hex(b: &[u8]) -> String {
 
 #[test]
 fn real_disc() {
-    let Ok(iso) = std::env::var("UC2_ISO") else {
+    // UC2_ISO: a relative path is resolved against the repository root (R13),
+    // not the test's working directory (the crate directory).
+    let Some(iso) = std::env::var_os("UC2_ISO").map(|p| {
+        let p = std::path::PathBuf::from(p);
+        match p.is_relative() {
+            true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(p),
+            false => p,
+        }
+    }) else {
         eprintln!("UC2_ISO not set; skipping real disc test");
         return;
     };
