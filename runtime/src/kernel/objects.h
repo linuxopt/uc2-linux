@@ -223,6 +223,10 @@ UC2RT_API void ob_reference(uint32_t va);
 UC2RT_API void ob_dereference(uint32_t va);
 // NtClose.
 uint32_t ob_close(uint32_t h);
+// ObReferenceObjectByName for the runtime's named objects: STATUS_SUCCESS
+// with a pointer reference in *va, STATUS_OBJECT_NAME_NOT_FOUND, or
+// STATUS_OBJECT_TYPE_MISMATCH (type_va 0: any type).
+uint32_t ob_reference_by_name(const std::string &name, uint32_t type_va, uint32_t *va);
 
 // cpu/thread.cpp: thread handles live in the same table.
 uint32_t thread_handle_create(GuestThread &t);

@@ -230,6 +230,58 @@ bool VirtAlloc::release(uint32_t va) {
   return true;
 }
 
+VirtAlloc::Info VirtAlloc::query(uint32_t va) const {
+  const uint32_t page = va & ~(PAGE_SIZE - 1);
+  std::lock_guard<std::mutex> g(mu_);
+  Info inf{page, 0, 0, 0, Info::Free, false, 0};
+  auto it = regions_.upper_bound(page);
+  const uint64_t next = it == regions_.end() ? KERNEL_WINDOW : it->first;
+  if (it != regions_.begin()) {
+    auto r = std::prev(it);
+    const uint64_t end = uint64_t(r->first) + r->second.size;
+    if (page < end) {
+      const Region &rg = r->second;
+      inf.alloc_base = r->first;
+      inf.alloc_size = rg.size;
+      if (rg.external) {
+        inf.state = Info::Committed;
+        inf.image = true;
+        inf.prot = PROT_READ | PROT_WRITE;
+        inf.size = uint32_t(end - page);
+        return inf;
+      }
+      size_t i = (page - r->first) / PAGE_SIZE;
+      const bool c = rg.pa[i] != UNMAPPED;
+      const int pr = rg.prot[i];
+      inf.state = c ? Info::Committed : Info::Reserved;
+      inf.prot = c ? pr : 0;
+      size_t j = i;
+      while (j < rg.pa.size() && (rg.pa[j] != UNMAPPED) == c && (!c || rg.prot[j] == pr)) j++;
+      inf.size = uint32_t((j - i) * PAGE_SIZE);
+      return inf;
+    }
+  }
+  inf.size = uint32_t(next - page);
+  return inf;
+}
+
+bool VirtAlloc::protect(uint32_t va, uint32_t bytes, int prot) {
+  if (bytes == 0) return false;
+  uint64_t lo = va & ~uint64_t(PAGE_SIZE - 1), hi = round_up(uint64_t(va) + bytes, PAGE_SIZE);
+  std::lock_guard<std::mutex> g(mu_);
+  uint32_t base;
+  Region *r = find_locked(uint32_t(lo), uint32_t(hi - lo), &base);
+  if (!r || r->external) return false;
+  for (uint64_t a = lo; a < hi; a += PAGE_SIZE)
+    if (r->pa[(a - base) / PAGE_SIZE] == UNMAPPED) return false;
+  for (uint64_t a = lo; a < hi; a += PAGE_SIZE) {
+    size_t i = (a - base) / PAGE_SIZE;
+    r->prot[i] = prot;
+    map(uint32_t(a), r->pa[i], PAGE_SIZE, prot);
+  }
+  return true;
+}
+
 bool VirtAlloc::adopt(uint32_t va, uint32_t bytes) {
   if (bytes == 0 || va % PAGE_SIZE || va < USER_LO) return false;
   uint64_t size = round_up(bytes, PAGE_SIZE);

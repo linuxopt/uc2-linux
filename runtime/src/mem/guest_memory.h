@@ -62,6 +62,23 @@ class VirtAlloc {
   // an untouchable region.
   bool adopt(uint32_t va, uint32_t bytes);
 
+  // NtQueryVirtualMemory's view of `va`: the run of pages from va's page with
+  // the same state and protection. A free address reports the gap up to the
+  // next region (or KERNEL_WINDOW).
+  struct Info {
+    uint32_t base;        // page of va
+    uint32_t size;        // bytes in the run
+    uint32_t alloc_base;  // region base (0 when free)
+    uint32_t alloc_size;  // region size (0 when free)
+    enum State { Free, Reserved, Committed } state;
+    bool image;           // an adopted region (the XBE image)
+    int prot;             // host PROT_* of the run (committed pages)
+  };
+  Info query(uint32_t va) const;
+  // Changes the host protection of committed pages; false when any page in
+  // the range is not committed.
+  bool protect(uint32_t va, uint32_t bytes, int prot);
+
  private:
   struct Region {
     uint32_t size;

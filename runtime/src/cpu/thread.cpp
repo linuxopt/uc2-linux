@@ -155,6 +155,9 @@ void init(mem::PhysAlloc &phys, mem::VirtAlloc &virt) {
   token::install_handler();
 }
 
+mem::VirtAlloc *virt_alloc() { return g_virt; }
+mem::PhysAlloc *phys_alloc() { return g_phys; }
+
 GuestThread *create(const ThreadParams &p) {
   if (!g_phys || !g_virt) fatal(74, "thread::create before thread::init");
   if (p.extension_size > MAX_EXTENSION) return nullptr;

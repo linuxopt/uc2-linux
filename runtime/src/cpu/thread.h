@@ -224,6 +224,10 @@ constexpr uint32_t HOST_STACK = 16u << 20;  // host stack of a guest thread (lif
 // Gives the thread module its allocators (boot, tests). Also sets the
 // quantum from config().quantum_us.
 UC2RT_API void init(mem::PhysAlloc &phys, mem::VirtAlloc &virt);
+// The allocators given to init (nullptr before): the kernel's memory
+// manager exports use them too.
+mem::VirtAlloc *virt_alloc();
+mem::PhysAlloc *phys_alloc();
 
 // Creates and starts a guest thread. Failure to get memory returns nullptr.
 UC2RT_API GuestThread *create(const ThreadParams &p);

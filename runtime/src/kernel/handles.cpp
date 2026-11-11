@@ -192,6 +192,20 @@ void ob_dereference(uint32_t va) {
   maybe_delete(it);
 }
 
+uint32_t ob_reference_by_name(const std::string &name, uint32_t type_va, uint32_t *va) {
+  std::string key = name;
+  for (char &ch : key) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto n = g_names.find(key);
+  if (n == g_names.end()) return STATUS_OBJECT_NAME_NOT_FOUND;
+  Obj &o = g_objs.at(n->second);
+  if (type_va && type_va != type_object(o.kind)) return STATUS_OBJECT_TYPE_MISMATCH;
+  o.refs++;
+  mirror(n->second, o);
+  *va = n->second;
+  return STATUS_SUCCESS;
+}
+
 uint32_t ob_close(uint32_t h) {
   // Closing the pseudo-handle is a no-op, as in NT.
   if (h == CURRENT_THREAD_HANDLE) return STATUS_SUCCESS;
