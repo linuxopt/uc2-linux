@@ -225,6 +225,12 @@ TEST_CASE("create_join", "[threads]") {
     REQUIRE(M8(s.t->ethread + kthread::HasTerminated) == 1);
     REQUIRE(M32(s.t->ethread + kthread::SignalState) == 1);
     REQUIRE(M32(s.t->ethread + kthread::UniqueThread) == s.id);
+    // The MSVC i386 offsets themselves (nxdk structs, clang
+    // -target i686-pc-windows-msvc probe), not just the named constants.
+    REQUIRE(M32(s.t->ethread + 0x120) == uint32_t(want));       // ETHREAD.ExitStatus
+    REQUIRE(M32(s.t->ethread + 0x12C) == s.id);                 // ETHREAD.UniqueThread
+    REQUIRE(M32(s.t->ethread + 0x130) == A_INC_WORKER);         // ETHREAD.StartAddress
+    REQUIRE(M8(s.t->ethread + 0x02) == 0x110 / 4);              // Header.Size, in dwords
   }
   REQUIRE(handles.size() == 4);
   REQUIRE(ids.size() == 4);

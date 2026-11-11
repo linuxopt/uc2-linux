@@ -4,6 +4,13 @@
 #include <sys/mman.h>
 #include <uc2rt/guest.h>
 
+/* ABI 3 (R11b): preempt is appended after eip; lifted code reads it at a
+ * fixed offset, so the layout is pinned. */
+_Static_assert(offsetof(GuestContext, preempt) == offsetof(GuestContext, eip) + 4, "preempt follows eip");
+_Static_assert(offsetof(GuestContext, preempt) == 400, "preempt offset");
+_Static_assert(sizeof(((GuestContext *)0)->preempt) == 4, "preempt is 32 bits");
+_Static_assert(sizeof(GuestContext) == 416, "GuestContext size");
+
 static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "CHECK failed: %s (line %d)\n", #c, __LINE__); fails++; } } while (0)
 

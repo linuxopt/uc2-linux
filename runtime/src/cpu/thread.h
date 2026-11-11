@@ -23,12 +23,16 @@
 //   Xbox (the scheduler runs at DISPATCH_LEVEL; cli masks the clock): the
 //   safepoint leaves pending_yield, which KfLowerIrql, sti and popfd honour
 //   at their hook exits.
-// - Runtime code is never preempted: a tick inside a hook only leaves
-//   ctx->preempt set for the next guest safepoint. A thread can then never
-//   be descheduled while it holds malloc's lock or a runtime mutex with the
-//   token (the holder of the token runs alone, so a waiter for that lock
-//   would never get to run). Runtime code that calls back into guest code
-//   must hold no lock across the call, since the guest code has safepoints.
+// - What is guaranteed for runtime code: no thread ever yields the token
+//   while it holds a runtime lock (malloc's, the log's, a registry mutex).
+//   The holder of the token runs alone, so a waiter for that lock would
+//   never get to run. A tick inside a hook only leaves ctx->preempt set for
+//   the next guest safepoint. Runtime code yields only at explicit points
+//   that hold no lock: blocking_region, NtYieldExecution, the self-suspend
+//   in NtSuspendThread, a hook's exit (pending_yield), and the safepoint in
+//   KeStallExecutionProcessor's busy loop. Runtime code that calls back
+//   into guest code must hold no lock across the call either, since the
+//   guest code has safepoints.
 // - Blocking runtime calls (delays, waits, I/O) release the token and take
 //   it back afterwards (blocking_region).
 // - Memory: passing the token is a full barrier (seq_cst atomics plus a
@@ -41,7 +45,11 @@
 //   thread switch happens only inside a call to an external function
 //   (uc2_safepoint or another hook), before which the compiler must have
 //   stored every guest-memory write and after which it must reload guest
-//   memory, which is reachable through the global uc2_mem.
+//   memory, which is reachable through the global uc2_mem. One exception:
+//   KeTickCount is rewritten every 1 ms by a host thread outside the token
+//   (cpu/time.cpp), so a guest loop spinning on it with no call in the loop
+//   sees the new value only because the poll's volatile read and the
+//   may_alias accesses make the compiler reload it each iteration.
 //
 // ---- Guest thread layout (guest memory)
 //
@@ -67,12 +75,14 @@
 //   +0x24 Irql (UCHAR; mirrored in the thread's SchedState)
 //   +0x28 PrcbData.CurrentThread = this thread's KTHREAD
 //   +0x58 PrcbData.DpcRoutineActive (KPRCB+0x30) = 0 outside a DPC. Evidence:
-//         every reader is `mov eax,fs:[58h]; test/cmp eax,0; je` guarding a
-//         KeSaveFloatingPointState / KeRestoreFloatingPointState pair
-//         (0x26e071/0x26e214, 0x26f245, 0x26f604), i.e. the inline
-//         KeIsExecutingDpc() that DSOUND uses to save the interrupted
-//         thread's FPU state when it runs in a DPC. Task 5's DPC thread sets
-//         it to 1 around DPC routines.
+//         all six readers are `mov eax,fs:[58h]; test/cmp eax,0; je` guarding
+//         KeSaveFloatingPointState / KeRestoreFloatingPointState: directly
+//         at 0x26e071/0x26e214, 0x26f245 and 0x26f604, and through a nesting
+//         counter at [312DACh] in the pair 0x2f4d49 (save when the counter
+//         was 0, then inc) / 0x2f4d6e (dec, restore when it reaches 0). That
+//         is the inline KeIsExecutingDpc() DSOUND uses to save the
+//         interrupted thread's FPU state when it runs in a DPC. Task 5's DPC
+//         thread sets it to 1 around DPC routines.
 //   +0x278 (Prcb+0x250): XAPI reads it (0x265a62, 0x266355, 0x26861b, ...)
 //         as a debug-monitor pointer and skips its block when it is 0. The
 //         KPCR area is zero-filled, so it stays 0.
@@ -80,11 +90,22 @@
 // x86 KPCR/KPRCB the Xbox kernel derives from, and the offsets are what the
 // game's code dereferences.
 //
-// KTHREAD (nxdk xboxkrnl.h layout, CC0): +0x00 Header (Type 6 = ThreadObject,
-// SignalState at +0x04 becomes 1 on exit), +0x1C StackBase, +0x20 StackLimit,
-// +0x24 KernelStack, +0x28 TlsData, +0x32 Priority, +0x31 Saturation,
-// +0x70 BasePriority, +0x77 HasTerminated. ETHREAD: +0x118 ExitStatus,
-// +0x124 UniqueThread, +0x128 StartAddress. sizeof(ETHREAD) = 0x138.
+// KTHREAD/ETHREAD: nxdk xboxkrnl.h definitions (CC0) laid out by the MSVC
+// i386 rules the Xbox kernel was built with, where 8-byte members (the
+// KTIMER's ULARGE_INTEGER DueTime, ETHREAD's LARGE_INTEGERs) are 8-byte
+// aligned. Probe: those structs compiled with `clang -target
+// i686-pc-windows-msvc` (offsetof/sizeof); SysV i386 would put Timer at
+// 0x84 and give 0x108/0x138, which is wrong for the Xbox.
+//   KTHREAD +0x00 Header (Type 6 = ThreadObject, Size in dwords, SignalState
+//   at +0x04 becomes 1 on exit), +0x1C StackBase, +0x20 StackLimit,
+//   +0x24 KernelStack, +0x28 TlsData, +0x31 Saturation, +0x32 Priority,
+//   +0x34 ApcState, +0x70 BasePriority, +0x77 HasTerminated, +0x78 Queue,
+//   +0x88 Timer, +0xB0 TimerWaitBlock, +0xC8 SuspendApc,
+//   +0xF0 SuspendSemaphore, +0x104 ThreadListEntry; sizeof = 0x110.
+//   ETHREAD +0x000 Tcb, +0x110 CreateTime, +0x118 ExitTime, +0x120
+//   ExitStatus, +0x124 ReaperListEntry, +0x12C UniqueThread,
+//   +0x130 StartAddress, +0x134 IrpList, +0x13C DebugData; sizeof = 0x140.
+//   ThreadExtensionSize bytes follow the ETHREAD.
 //
 // TLS. The KTHREAD TLS pointer is TlsData at +0x28. Evidence from the game:
 // - The XBE entry (0x26867f) computes TlsDataSize = ((zero_fill + raw_end -
@@ -140,12 +161,21 @@ constexpr uint32_t SIZE = 0x400;  // zero-filled area reserved for the KPCR
 }  // namespace kpcr
 
 namespace kthread {
+// MSVC i386 layout of nxdk's structs (see the probe note above).
 constexpr uint32_t Type = 0x00, Size = 0x02, SignalState = 0x04, StackBase = 0x1C,
                    StackLimit = 0x20, KernelStack = 0x24, TlsData = 0x28, Saturation = 0x31,
-                   Priority = 0x32, BasePriority = 0x70, HasTerminated = 0x77;
+                   Priority = 0x32, ApcState = 0x34, BasePriority = 0x70, HasTerminated = 0x77,
+                   Queue = 0x78, Timer = 0x88, TimerWaitBlock = 0xB0, SuspendApc = 0xC8,
+                   SuspendSemaphore = 0xF0, ThreadListEntry = 0x104;
 // ETHREAD fields (KTHREAD is its first member).
-constexpr uint32_t ExitStatus = 0x118, UniqueThread = 0x124, StartAddress = 0x128;
-constexpr uint32_t KTHREAD_SIZE = 0x108, ETHREAD_SIZE = 0x138;
+constexpr uint32_t CreateTime = 0x110, ExitTime = 0x118, ExitStatus = 0x120, ReaperListEntry = 0x124,
+                   UniqueThread = 0x12C, StartAddress = 0x130, IrpList = 0x134, DebugData = 0x13C;
+constexpr uint32_t KTHREAD_SIZE = 0x110, ETHREAD_SIZE = 0x140;
+// Pinned to the probe (Task 5 hands ETHREAD pointers to guest code).
+static_assert(Timer == 0x88 && KTHREAD_SIZE == 0x110 && Timer + 40 == TimerWaitBlock &&
+              ThreadListEntry + 8 + 4 == KTHREAD_SIZE);  // 4 bytes of tail padding (8-aligned)
+static_assert(CreateTime == KTHREAD_SIZE && ExitStatus == 0x120 && UniqueThread == 0x12C &&
+              StartAddress == 0x130 && DebugData + 4 == ETHREAD_SIZE && ETHREAD_SIZE == 0x140);
 constexpr uint8_t ThreadObject = 6;
 constexpr uint32_t ETHREAD_OFFSET = kpcr::SIZE;  // inside the per-thread kernel block
 }  // namespace kthread

@@ -226,3 +226,90 @@ fn safepoints_at_entry_and_loop_heads() {
     );
     assert_eq!(c.matches(POLL).count(), 2, "{c}");
 }
+
+/// R11b: a switch-table arm that jumps back to a lower address is a loop
+/// back edge, so its target gets the poll (the table is the only edge).
+#[test]
+fn switch_back_edge_target_gets_a_safepoint() {
+    use iced_x86::{Decoder, DecoderOptions};
+    use xrecomp::discover::{Block, Function, Program, Terminator};
+    const POLL: &str = "  if (__builtin_expect(ctx->preempt, 0)) uc2_safepoint(ctx);\n";
+    const TABLE: u32 = 0x0031_0000;
+    // VA: mov eax,1; B: dec eax; jmp [eax*4 + TABLE]; D: ret
+    let mut a = CodeAssembler::new(32).unwrap();
+    let (mut b, mut d) = (a.create_label(), a.create_label());
+    a.mov(eax, 1).unwrap();
+    a.set_label(&mut b).unwrap();
+    a.dec(eax).unwrap();
+    a.jmp(dword_ptr(eax * 4 + TABLE as i32)).unwrap();
+    a.set_label(&mut d).unwrap();
+    a.ret().unwrap();
+    let r = a
+        .assemble_options(
+            VA as u64,
+            iced_x86::BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
+        )
+        .unwrap();
+    let (b_va, d_va) = (
+        r.label_ip(&b).unwrap() as u32,
+        r.label_ip(&d).unwrap() as u32,
+    );
+    let insts: Vec<_> = Decoder::with_ip(32, &r.inner.code_buffer, VA as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let in_range = |lo: u32, hi: u32| -> Vec<_> {
+        insts
+            .iter()
+            .filter(|i| (lo..hi).contains(&i.ip32()))
+            .cloned()
+            .collect()
+    };
+    let end = VA + r.inner.code_buffer.len() as u32;
+    let mut blocks = BTreeMap::new();
+    blocks.insert(
+        VA,
+        Block {
+            start: VA,
+            insts: in_range(VA, b_va),
+            term: Terminator::Fallthrough(b_va),
+        },
+    );
+    blocks.insert(
+        b_va,
+        Block {
+            start: b_va,
+            insts: in_range(b_va, d_va),
+            // Arm 0 goes back to B (a lower address than the jmp), arm 1 forward to D.
+            term: Terminator::Switch {
+                table: TABLE,
+                targets: vec![b_va, d_va],
+            },
+        },
+    );
+    blocks.insert(
+        d_va,
+        Block {
+            start: d_va,
+            insts: in_range(d_va, end),
+            term: Terminator::Ret { pop: 0 },
+        },
+    );
+    let f = Function { start: VA, blocks };
+    assert!(xrecomp::lift::loop_heads(&f).contains(&b_va));
+    assert!(!xrecomp::lift::loop_heads(&f).contains(&d_va));
+    let mut p = Program::default();
+    p.functions.insert(VA, f.clone());
+    let c = lift_function(&p, &f, &LiftCtx::default()).unwrap();
+    assert!(c.contains(&format!("  case 0: goto L_{b_va:08x};")), "{c}");
+    assert!(
+        c.contains(&format!(
+            "L_{b_va:08x}:;\n{POLL}  /* {b_va:08x}: dec eax */"
+        )),
+        "{c}"
+    );
+    assert!(
+        c.contains(&format!("L_{d_va:08x}:;\n  /* {d_va:08x}: ret */")),
+        "{c}"
+    );
+    assert_eq!(c.matches(POLL).count(), 2, "entry and B only: {c}");
+}

@@ -36,14 +36,17 @@ int64_t now_ns() {
   return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
 }
 
-void raw_acquire() {
-  const uint32_t t = g_next.fetch_add(1, std::memory_order_seq_cst);
+uint32_t take_ticket() { return g_next.fetch_add(1, std::memory_order_seq_cst); }
+
+void wait_turn(uint32_t t) {
   for (;;) {
     const uint32_t s = g_serving.load(std::memory_order_seq_cst);
     if (s == t) return;
     futex(&g_serving, FUTEX_WAIT_PRIVATE, s);  // EAGAIN/EINTR: re-check
   }
 }
+
+void raw_acquire() { wait_turn(take_ticket()); }
 
 void raw_release() {
   const uint32_t s = g_serving.fetch_add(1, std::memory_order_seq_cst) + 1;
@@ -127,14 +130,27 @@ void release() {
 }
 
 uint32_t waiting() {
-  const uint32_t n = g_next.load(std::memory_order_seq_cst), s = g_serving.load(std::memory_order_seq_cst);
+  // serving first: next only grows, so next >= serving holds for the pair
+  // as read (loading next first could see a serving that advanced past it).
+  const uint32_t s = g_serving.load(std::memory_order_seq_cst);
+  const uint32_t n = g_next.load(std::memory_order_seq_cst);
   return n != s ? n - s - 1 : 0;  // the holder has ticket `serving`
 }
 
 bool yield() {
   if (waiting() == 0) return false;
-  release();
-  acquire();
+  // Queue up behind the current waiters before passing the token on, so the
+  // next holder already sees this thread waiting (a release-then-acquire
+  // would leave a window in which it is in neither place).
+  SchedState *s = tl_sched;
+  if (s) {
+    s->holds.store(0, std::memory_order_relaxed);
+    arm(s, false);
+  }
+  const uint32_t t = take_ticket();
+  raw_release();
+  wait_turn(t);
+  if (s) on_acquired(s);
   return true;
 }
 

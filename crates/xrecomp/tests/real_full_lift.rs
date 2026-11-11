@@ -17,7 +17,9 @@ fn real_full_lift() {
     let Some(iso) = std::env::var_os("UC2_ISO").map(|p| {
         let p = std::path::PathBuf::from(p);
         match p.is_relative() {
-            true => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(p),
+            true => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(p),
             false => p,
         }
     }) else {
