@@ -1,5 +1,6 @@
 #include "gpu/display.h"
 
+#include "hw/apu.h"
 #include "input/input.h"
 
 // Vulkan structs are initialised the idiomatic way, {VK_STRUCTURE_TYPE_...}:
@@ -248,6 +249,7 @@ bool init(const std::string &title, uint32_t width, uint32_t height) {
   }
   g_headless = false;
   input::init();
+  hw::apu::open_output();
   return true;
 }
 

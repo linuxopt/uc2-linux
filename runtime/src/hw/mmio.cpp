@@ -8,6 +8,8 @@
 #include "cpu/token.h"
 #include "gpu/pfifo.h"
 #include "hle/xinput.h"
+#include "hw/ac97.h"
+#include "hw/apu.h"
 #include "kernel/objects.h"
 
 #include <chrono>
@@ -16,13 +18,6 @@
 
 namespace uc2rt::hw {
 namespace {
-
-// MCPX AC'97 controller: bus-master channels at 0xFEC00100 + 0x10*n (PCM in,
-// PCM out, mic, ... and S/PDIF at 0xFEC00170), each with a control byte at
-// +0x0B whose bit 1 (RR, reset registers) the hardware clears when the reset
-// is done, and a status word at +0x06 (bit 0: DMA halted).
-constexpr uint32_t AC97_NABM = 0xFEC00100u;
-constexpr uint32_t AC97_CHANNELS = 8;
 
 // NV2A vertical blank: 60 times a second, when Direct3D has enabled the
 // CRTC's vblank interrupt, mark it pending and raise the GPU's interrupt
@@ -43,6 +38,7 @@ void start_vblank() {
         log("stats: %llu vblanks, %llu GPU kick-offs, %llu methods", (unsigned long long)n,
             (unsigned long long)gpu::kickoffs(), (unsigned long long)gpu::methods_seen());
       if (ticks % 300 == 0 && std::getenv("UC2_GPU_HIST")) gpu::log_histogram();
+      if (ticks % 300 == 0) apu::log_writes();
       if (ticks == 600 && std::getenv("UC2_APU_SCAN"))
         for (uint32_t a = 0xFE800000u; a < 0xFE880000u; a += 4)
           if (M32(a)) log("apu: [0x%08x] = 0x%08x", a, M32(a));
@@ -64,15 +60,12 @@ void init() {
       // reach successive states (>= 0x20 at 0x2feb4e, >= 0x48 at 0x2fc622).
       // Interim: report the state past all of them; M5 replaces DSOUND.
       {0xFE820010u, 0xFCu, "APU state: running"},
-      // DSOUND's AC'97 start-up (0x2ff7ac): the primary codec ready bit in the
-      // AC'97 global status register.
-      {0xFEC00130u, 0x100u, "AC'97 global status: primary codec ready"},
   };
   for (const Reg &r : kRegs) {
     std::memcpy(uc2_mem + r.va, &r.value, 4);
     log("hw: 0x%08x = 0x%08x (%s)", r.va, r.value, r.why);
   }
-  for (uint32_t n = 0; n < AC97_CHANNELS; n++) M16(AC97_NABM + 0x10 * n + 0x06) = 1;  // DMA halted
+  ac97::init();
   // NV2A command FIFO status: empty. Commands are run when PUT is written, so
   // the FIFO never holds any (Direct3D's idle wait at 0x38945e).
   M32(0xFD003214u) = 0x10;  // NV_PFIFO_CACHE1_STATUS: low mark (empty)
@@ -81,18 +74,6 @@ void init() {
   token::set_tick_hook(tick);
   start_vblank();
 }
-
-namespace {
-// A channel reset completes at once: its registers return to their defaults.
-void ac97_reset_channel(uint32_t ch) {
-  uc2_mem[ch + 0x0B] = 0;  // CR
-  M32(ch + 0x00) = 0;      // BDBAR
-  uc2_mem[ch + 0x04] = 0;  // CIV
-  uc2_mem[ch + 0x05] = 0;  // LVI
-  M16(ch + 0x06) = 1;      // SR: DMA controller halted
-  M16(ch + 0x08) = 0;      // PICB
-}
-}  // namespace
 
 namespace {
 // Only touched with the CPU token held (hooks and ticks run on guest threads).
@@ -109,14 +90,11 @@ void add_dsp_mailbox(uint32_t addr) {
 }
 
 void tick() {
-  for (uint32_t n = 0; n < AC97_CHANNELS; n++) {
-    const uint32_t ch = AC97_NABM + 0x10 * n;
-    if (uc2_mem[ch + 0x0B] & 0x02) ac97_reset_channel(ch);
-  }
   for (unsigned i = 0; i < g_n_mailboxes; i++)
     if (M32(g_mailboxes[i])) M32(g_mailboxes[i]) = 0;
   gpu::poll();
   hle::xinput_tick();
+  apu::tick();
 }
 
 // NV2A (GPU) registers, base 0xFD000000. Only behaviour Direct3D waits for.
@@ -146,6 +124,10 @@ void gpu_interrupt() {
 }
 
 void on_write(uint32_t addr, uint32_t value, int size) {
+  if (addr >= apu::BASE && addr < apu::BASE + apu::SIZE) {
+    apu::on_write(addr, value, size);
+    return;
+  }
   if (addr >= NV2A && addr < NV2A + 0x1000000) {
     // A write-back-cache flush completes at once (D3D waits at 0x386fa0).
     if (addr == NV_PFB_WBC && (value & 0x10000)) M32(NV_PFB_WBC) = value & ~0x10000u;
@@ -175,15 +157,7 @@ void on_write(uint32_t addr, uint32_t value, int size) {
     if (addr == gpu::NV_USER_PUT && size == 4) gpu::put_written(value);
     return;
   }
-  // AC'97 bus-master control bytes (CR, +0x0B), written alone or as part of
-  // a wider store.
-  if (addr >= AC97_NABM && addr < AC97_NABM + 0x10 * AC97_CHANNELS) {
-    for (uint32_t ch = AC97_NABM; ch < AC97_NABM + 0x10 * AC97_CHANNELS; ch += 0x10) {
-      const uint32_t cr = ch + 0x0B;
-      if (cr >= addr && cr < addr + uint32_t(size) && ((value >> (8 * (cr - addr))) & 0x02))
-        ac97_reset_channel(ch);
-    }
-  }
+  if (addr >= ac97::BASE && addr < ac97::BASE + 0x1000) ac97::on_write(addr, value, size);
 }
 
 }  // namespace uc2rt::hw

@@ -132,8 +132,8 @@ void on_dump(int, siginfo_t *, void *uctx) {
   if (t) {
     const GuestContext &c = t->ctx;
     {  // host call stack: library + offset per frame (resolve with addr2line)
-      void *frames[24];
-      const int n = backtrace(frames, 24);
+      void *frames[48];
+      const int n = backtrace(frames, 48);
       for (int i = 0; i < n; i++) {
         Dl_info fi{};
         if (dladdr(frames[i], &fi) && fi.dli_fbase) {
@@ -172,8 +172,10 @@ void start_dump_timer() {
   sa.sa_flags = SA_SIGINFO | SA_RESTART;
   sigemptyset(&sa.sa_mask);
   sigaction(SIGRTMIN + 2, &sa, nullptr);
-  std::thread([secs] {
-    for (int round = 0; round < 3; round++) {
+  // UC2_DUMP_REPEAT=n: n dumps, a second apart (default 3).
+  const int rounds = std::getenv("UC2_DUMP_REPEAT") ? std::max(1, std::atoi(std::getenv("UC2_DUMP_REPEAT"))) : 3;
+  std::thread([secs, rounds] {
+    for (int round = 0; round < rounds; round++) {
       std::this_thread::sleep_for(std::chrono::seconds(round ? 1 : secs));
       say("dump: ---\n");
       // UC2_DUMP_MEM=addr:count prints `count` guest dwords from `addr` (hex).

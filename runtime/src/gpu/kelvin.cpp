@@ -1,5 +1,7 @@
 #include "gpu/kelvin.h"
 
+#include <uc2rt/guest.h>
+
 #include <cstring>
 
 #include "gpu/render.h"
@@ -13,6 +15,7 @@ KelvinState &make_state() {
   return *s;
 }
 KelvinState &g_s = make_state();
+bool g_zpass_enabled = false;  // SET_ZPASS_PIXEL_COUNT_ENABLE
 uint32_t g_prog_load = 0;   // next program dword
 uint32_t g_const_load = 0;  // next constant dword
 
@@ -84,6 +87,28 @@ void kelvin_method(uint32_t m, uint32_t data) {
       return;
     case CLEAR_SURFACE:
       render::clear(g_s, data);
+      return;
+    case GET_REPORT: {
+      // A visibility-test report: Direct3D's report DMA starts at physical
+      // 0, so the offset (bits 0-23) is the report's physical address; the
+      // type (bits 24-31) is 1, the passed-pixel count. The report: 64-bit
+      // timestamp, the count, and a status word the GPU sets to 0 (done;
+      // Direct3D keeps 0xFFFFFFFF there while the test is pending). Pixels
+      // are not counted yet: every test reports its object as visible.
+      const uint32_t phys = data & 0x00FFFFFFu;
+      if (phys + 16 <= (128u << 20)) {
+        const uint32_t va = 0x80000000u + phys;
+        static uint64_t stamp = 0;
+        stamp++;
+        M32(va + 0) = uint32_t(stamp);
+        M32(va + 4) = uint32_t(stamp >> 32);
+        M32(va + 8) = g_zpass_enabled ? 0x4000u : 0u;
+        M32(va + 12) = 0;
+      }
+      return;
+    }
+    case ZPASS_PIXEL_COUNT_ENABLE:
+      g_zpass_enabled = data != 0;
       return;
     case FLIP_STALL:
       render::flip(g_s);
