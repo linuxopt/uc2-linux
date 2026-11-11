@@ -136,3 +136,37 @@ TEST_CASE("every fog mode compiles") {
     INFO(err);
   }
 }
+
+TEST_CASE("every texture mode compiles, with each dot mapping and stage input") {
+  using namespace nv097;
+  const psh::TexKind kinds[4] = {psh::TexKind::Tex2D, psh::TexKind::Tex2D, psh::TexKind::Tex2D, psh::TexKind::Tex2D};
+  for (uint32_t mode = 0; mode < 19; mode++) {
+    for (uint32_t map = 0; map < 8; map++) {
+      KelvinState s;
+      s.reg[COMBINER_CONTROL >> 2] = 1;
+      // Stage 0 a plain 2D texture, stage 1 a dot product, stages 2 and 3 the mode under test.
+      s.reg[SHADER_STAGE_PROGRAM >> 2] = 1u | (17u << 5) | (mode << 10) | (mode << 15);
+      s.reg[DOT_RGBMAPPING >> 2] = map | (map << 4) | (map << 8);
+      s.reg[SHADER_OTHER_STAGE_INPUT >> 2] = (1u << 16) | (2u << 20);
+      s.reg[SHADER_CLIP_PLANE_MODE >> 2] = 0x5A5Au;
+      std::string err;
+      INFO("mode " << mode << " mapping " << map);
+      CHECK(compiles(psh::to_glsl(psh::make_key(s, kinds)), shaderc_fragment_shader, &err));
+      INFO(err);
+    }
+  }
+}
+
+TEST_CASE("texture modes read what the hardware reads") {
+  using namespace nv097;
+  const psh::TexKind kinds[4] = {psh::TexKind::Tex2D, psh::TexKind::None, psh::TexKind::Tex2D, psh::TexKind::Tex2D};
+  KelvinState s;
+  s.reg[COMBINER_CONTROL >> 2] = 1;
+  s.reg[SHADER_STAGE_PROGRAM >> 2] = 1u | (17u << 5) | (9u << 10) | (5u << 15);
+  s.reg[SHADER_CLIP_PLANE_MODE >> 2] = 0x2u << 12;  // stage 3: t compares the other way
+  const std::string g = psh::to_glsl(psh::make_key(s, kinds));
+  CHECK(g.find("dot1 = dot(iT1.xyz, T0.rgb)") != std::string::npos);
+  CHECK(g.find("T2 = texture(tex2, vec2(dot1, dot2))") != std::string::npos);
+  CHECK(g.find("if (iT3.x < 0.0) discard;") != std::string::npos);
+  CHECK(g.find("if (iT3.y >= 0.0) discard;") != std::string::npos);
+}

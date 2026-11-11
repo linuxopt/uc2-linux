@@ -149,6 +149,8 @@ Key make_key(const KelvinState &s, const TexKind tex[4]) {
   k.other_input = s.r(SHADER_OTHER_STAGE_INPUT);
   k.alpha_test = s.r(ALPHA_TEST_ENABLE) ? s.r(ALPHA_FUNC) : 0;
   k.fog_mode = s.r(FOG_ENABLE) ? s.r(FOG_MODE) : 0;
+  k.dot_mapping = s.r(DOT_RGBMAPPING);
+  k.clip_plane_mode = s.r(SHADER_CLIP_PLANE_MODE);
   for (int i = 0; i < 4; i++) k.tex[i] = tex[i];
   return k;
 }
@@ -217,26 +219,66 @@ std::string to_glsl(const Key &k) {
       s += "    float f = fogParams.x + d * fogParams.y - 1.0;\n";
     s += "    FOG.a = clamp(f, 0.0, 1.0); }\n";
   }
-  // Texture stages.
+  // Texture stages. The dot-product modes take the dot of the stage's
+  // texture coordinate with an earlier stage's texel (mapped to a signed
+  // range by SET_DOT_RGBMAPPING); dependent reads use an earlier texel as
+  // the coordinate. The earlier stage: 0 for stage 1, SET_OTHER_STAGE_INPUT
+  // bit 16 for stage 2, bits 20-21 for stage 3.
+  s += "  float dot0 = 0.0, dot1 = 0.0, dot2 = 0.0, dot3 = 0.0;\n";
   for (int i = 0; i < 4; i++) {
     const uint32_t mode = (k.stage_program >> (5 * i)) & 0x1F;
     const std::string n = std::to_string(i), T = "T" + n, tc = "iT" + n, tx = "tex" + n;
-    if (k.tex[i] == TexKind::None && mode != 4) continue;
+    const int src = i == 1 ? 0 : i == 2 ? int((k.other_input >> 16) & 1) : i == 3 ? int((k.other_input >> 20) & 3) : 0;
+    const std::string S = "T" + std::to_string(src);
+    const bool has2d = k.tex[i] == TexKind::Tex2D || k.tex[i] == TexKind::Rect;
+    auto mapped = [&](const std::string &x) -> std::string {
+      switch ((k.dot_mapping >> (4 * (i - 1))) & 0xF) {
+        case 0: return x + ".rgb";                                     // 0 to 1
+        case 1: return "((" + x + ".rgb * 255.0 - 128.0) / 127.0)";     // -1 to 1, D3D
+        case 2: return "(" + x + ".rgb * 2.0 - 1.0)";                   // -1 to 1, GL
+        case 3:                                                         // signed bytes
+          return "(mix(" + x + ".rgb * 255.0, " + x + ".rgb * 255.0 - 256.0, step(127.5, " + x +
+                 ".rgb * 255.0)) / 127.0)";
+        default: return "(" + x + ".rgb * 2.0 - 1.0)";                 // HILO forms: approximated
+      }
+    };
+    const std::string dotv = "dot" + n + " = dot(" + tc + ".xyz, " + mapped(S) + ");\n";
+    if (k.tex[i] == TexKind::None && mode != 4 && mode != 5 && mode != 17) continue;
     switch (mode) {
       case 0:  // none
         break;
-      case 4:  // pass-through
-        s += "  " + T + " = clamp(" + tc + ", 0.0, 1.0);\n";
-        break;
-      case 3:  // cube map
-        if (k.tex[i] == TexKind::Cube) s += "  " + T + " = texture(" + tx + ", " + tc + ".xyz);\n";
+      case 1:  // 2D projective
+        if (has2d) s += "  " + T + " = texture(" + tx + ", " + tc + ".xy / " + tc + ".w * texSize[" + n + "].xy);\n";
         break;
       case 2:  // 3D projective
         if (k.tex[i] == TexKind::Tex3D) s += "  " + T + " = texture(" + tx + ", " + tc + ".xyz / " + tc + ".w);\n";
         break;
-      default:  // 2D projective (and, for now, the modes built on it)
-        if (k.tex[i] == TexKind::Tex2D || k.tex[i] == TexKind::Rect)
-          s += "  " + T + " = texture(" + tx + ", " + tc + ".xy / " + tc + ".w * texSize[" + n + "].xy);\n";
+      case 3:  // cube map
+        if (k.tex[i] == TexKind::Cube) s += "  " + T + " = texture(" + tx + ", " + tc + ".xyz);\n";
+        break;
+      case 4:  // pass-through
+        s += "  " + T + " = clamp(" + tc + ", 0.0, 1.0);\n";
+        break;
+      case 5:  // clip plane: per coordinate, discard when < 0 (or >= 0 with its compare bit)
+        for (int j = 0; j < 4; j++)
+          s += std::string("  if (") + tc + "." + "xyzw"[j] + ((k.clip_plane_mode >> (4 * i + j)) & 1 ? " >= " : " < ") +
+               "0.0) discard;\n";
+        break;
+      case 9:  // dot product into (s, t): the previous stage's dot and this one
+        s += "  " + dotv;
+        if (has2d) s += "  " + T + " = texture(" + tx + ", vec2(dot" + std::to_string(i - 1) + ", dot" + n + "));\n";
+        break;
+      case 15:  // dependent read: alpha, red
+        if (has2d) s += "  " + T + " = texture(" + tx + ", " + S + ".ar);\n";
+        break;
+      case 16:  // dependent read: green, blue
+        if (has2d) s += "  " + T + " = texture(" + tx + ", " + S + ".gb);\n";
+        break;
+      case 17:  // dot product only: feeds a later stage, no texel
+        s += "  " + dotv;
+        break;
+      default:  // the other modes (bump env, BRDF, reflection): a plain 2D lookup for now
+        if (has2d) s += "  " + T + " = texture(" + tx + ", " + tc + ".xy / " + tc + ".w * texSize[" + n + "].xy);\n";
         break;
     }
   }
@@ -270,6 +312,18 @@ std::string to_glsl(const Key &k) {
     s += std::string("    if (!(") + cmp[f] + ")) discard; }\n";
   }
   if (std::getenv("UC2_GPU_FLAT")) s += "  oColor = vec4(1.0, 0.0, 1.0, 1.0);\n";
+  // UC2_GPU_MARK_MODES=9,16,...: draws using any of those texture modes are
+  // tinted magenta (finding what a mode is used for).
+  if (const char *m = std::getenv("UC2_GPU_MARK_MODES")) {
+    bool hit = false;
+    for (const char *p = m; *p;) {
+      const uint32_t want = uint32_t(std::strtoul(p, const_cast<char **>(&p), 10));
+      for (int i = 0; i < 4; i++) hit |= ((k.stage_program >> (5 * i)) & 0x1F) == want;
+      while (*p == ',') p++;
+      if (*p && (*p < '0' || *p > '9')) break;
+    }
+    if (hit) s += "  oColor.rgb = mix(oColor.rgb, vec3(1.0, 0.0, 1.0), 0.6);\n";
+  }
   s += "}\n";
   return s;
 }

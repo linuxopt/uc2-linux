@@ -1026,6 +1026,13 @@ void draw(const KelvinState &s) {
   } else {
     fsm = compile(psh::to_glsl(pk), shaderc_fragment_shader, "pixel");
     g.fs[ph] = fsm;
+    // UC2_GPU_PSH_LOG: the texture modes and combiner setup of each new pixel shader.
+    static const bool psh_log = std::getenv("UC2_GPU_PSH_LOG") != nullptr;
+    if (psh_log)
+      log("gpu: pixel shader %016llx: modes %u %u %u %u, other input 0x%08x, %u stages, final 0x%08x 0x%08x",
+          (unsigned long long)ph, pk.stage_program & 0x1F, (pk.stage_program >> 5) & 0x1F,
+          (pk.stage_program >> 10) & 0x1F, (pk.stage_program >> 15) & 0x1F, pk.other_input, pk.control & 0xFF,
+          pk.final0, pk.final1);
   }
   if (!fsm) {
     skip("pixel shader");

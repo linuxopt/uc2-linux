@@ -20,6 +20,8 @@ struct Key {
   uint32_t control, final0, final1, stage_program, other_input;
   uint32_t alpha_test;  // 0 = off, else the GL compare function (0x200-0x207)
   uint32_t fog_mode;    // 0 = off, else NV097_SET_FOG_MODE
+  uint32_t dot_mapping;      // SET_DOT_RGBMAPPING (dot-product stages)
+  uint32_t clip_plane_mode;  // SET_SHADER_CLIP_PLANE_MODE (clip-plane stages)
   TexKind tex[4];
   bool operator==(const Key &o) const;
 };

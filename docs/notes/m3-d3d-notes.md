@@ -64,3 +64,28 @@ computed headers found later); everything else goes through the API.
 - AC'97 primary-codec-ready bit (0xFEC00130) and channel resets that complete
   on write (control byte bit 1 at 0xFEC00100 + 0x10n + 0x0B).
 - MCPX PM I/O port 0x80C0 (written and read back by device creation).
+
+## Texture stage modes (pixel shaders)
+
+Survey of a CTF-Aqueduct match with `UC2_GPU_PSH_LOG=1`: of about 50 pixel
+shaders, most use 2D projective lookups (mode 1). The game also uses these
+modes:
+- clip plane (5);
+- dot product (17), followed by dot product into (s, t) (9);
+- dependent green/blue read (16).
+
+All of these are implemented, with `SET_DOT_RGBMAPPING` for the dot-product
+inputs, the stage inputs from `SET_SHADER_OTHER_STAGE_INPUT` (stage 2: bit 16;
+stage 3: bits 20–21), and the per-coordinate compares of
+`SET_SHADER_CLIP_PLANE_MODE`. Dependent read alpha/red (15) is implemented
+too.
+
+Still a plain 2D lookup: bump env (6, 7), BRDF (8), dot ZW (10) and the
+reflection modes (11–14, 18). The match uses none of them. HILO dot
+mappings are approximated as 2x−1.
+
+`UC2_GPU_MARK_MODES=9,16,...` tints the draws that use those modes magenta,
+to find what a mode is used for.
+
+Visibility tests (`GET_REPORT`) still report every object as visible (a
+pixel count of 0x4000), so coronas can show through walls.
