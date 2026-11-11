@@ -38,6 +38,9 @@ rm -rf -- "$out/gen" "$out/obj"
 hints="${UC2_HINTS:-${XDG_DATA_HOME:-$HOME/.local/share}/uc2-native/build/hints.txt}"
 hint_args=()
 [[ -f "$hints" ]] && hint_args=(--hints "$hints")
+# UC2_TRACE_FUNCS=FILE: a diagnostics build that logs entries into the listed
+# functions (one hex address per line).
+[[ -n "${UC2_TRACE_FUNCS:-}" ]] && hint_args+=(--trace "$UC2_TRACE_FUNCS")
 "$xrecomp" lift "$iso" -o "$out/gen" --check-ret "${hint_args[@]}"
 
 # 4. Compile the shards in parallel with the single-sourced flags.

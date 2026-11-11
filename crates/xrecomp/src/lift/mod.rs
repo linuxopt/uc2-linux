@@ -93,8 +93,25 @@ pub fn flags_live_out(profile: Option<&Profile>, start: u32) -> bool {
 /// at a tail call, what is live is the target's entry live-in
 /// ([`LiftCtx::entry_live`]).
 pub fn lift_function(p: &Program, f: &Function, cx: &LiftCtx) -> Result<String, LiftError> {
+    let info = cx.profile.and_then(|pr| pr.functions.get(&f.start));
+    let name = format!("f_{:08x}", f.start);
+    if let Some(h) = info.and_then(|i| i.hle.as_deref()) {
+        // Replaced by the runtime; the original body is not emitted (its
+        // callees stay discovered, so other callers still have them).
+        return Ok(format!(
+            "void {name}(GuestContext *ctx) {{\n  uc2_hle(ctx, 0x{:08x}u, \"{h}\");\n}}\n",
+            f.start
+        ));
+    }
     let live_out = flags_live_out(cx.profile, f.start);
-    emit_function(f, &format!("f_{:08x}", f.start), live_out, Some(p), cx)
+    let body = emit_function(f, &name, live_out, Some(p), cx)?;
+    if info.is_some_and(|i| i.trace) {
+        // Log the entry, then run the function as usual.
+        let head = format!("void {name}(GuestContext *ctx) {{\n");
+        let traced = format!("{head}  uc2_hle(ctx, 0x{:08x}u, \"@trace\");\n", f.start);
+        return Ok(body.replacen(&head, &traced, 1));
+    }
+    Ok(body)
 }
 
 /// [`lift_snippet_named`] with the name `f_%08x` of `va` and a fresh context.

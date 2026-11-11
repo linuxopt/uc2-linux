@@ -50,6 +50,10 @@ enum Cmd {
         /// Functions per shard file.
         #[arg(long, default_value_t = 500)]
         shard: usize,
+        /// Trace entries into these functions (one hex address per line):
+        /// a diagnostics build that logs each call through the runtime.
+        #[arg(long)]
+        trace: Option<PathBuf>,
     },
 }
 
@@ -132,9 +136,22 @@ fn lift(
     hints: Option<&Path>,
     check_ret: bool,
     shard: usize,
+    trace: Option<&Path>,
 ) -> Result<ExitCode, String> {
-    let (x, profile) = open_game(path)?;
+    let (x, mut profile) = open_game(path)?;
     let hints = read_hints(hints)?;
+    for a in read_hints(trace)? {
+        profile
+            .functions
+            .entry(a)
+            .or_insert_with(|| xrecomp::profile::FuncInfo {
+                name: format!("f_{a:08x}"),
+                flags_live_out: false,
+                hle: None,
+                trace: false,
+            })
+            .trace = true;
+    }
     let img = XbeImage::new(&x, &profile);
     let p = xrecomp::discover::discover_excluding(
         &img,
@@ -244,7 +261,8 @@ fn main() -> ExitCode {
             hints,
             check_ret,
             shard,
-        } => match lift(&path, &out, hints.as_deref(), check_ret, shard) {
+            trace,
+        } => match lift(&path, &out, hints.as_deref(), check_ret, shard, trace.as_deref()) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error: {e}");

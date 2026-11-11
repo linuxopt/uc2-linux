@@ -94,6 +94,8 @@ fn function_flags_dead_at_ret_unless_profile_says_live_out() {
             FuncInfo {
                 name: "f".into(),
                 flags_live_out: true,
+                hle: None,
+                trace: false,
             },
         )]),
     };

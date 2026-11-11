@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 pub struct FuncInfo {
     pub name: String,
     pub flags_live_out: bool,
+    /// Replaced by the runtime handler of this name (`uc2_hle`): the
+    /// function's body becomes a call to it.
+    pub hle: Option<String>,
+    /// Log every entry (with its register and stack arguments) through the
+    /// runtime's `@trace` handler, then run the function as usual.
+    pub trace: bool,
 }
 
 /// A known benign hit of a whole-program check ([`crate::checks`]).
@@ -51,6 +57,10 @@ struct RawFunc {
     name: String,
     #[serde(default)]
     flags_live_out: bool,
+    #[serde(default)]
+    hle: Option<String>,
+    #[serde(default)]
+    trace: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,13 +92,29 @@ impl Profile {
         };
         let raw: Raw = toml::from_str(text).map_err(|e| perr(e.to_string()))?;
         let mut functions = BTreeMap::new();
+        let mut hle_names = std::collections::BTreeSet::new();
         for (k, f) in raw.functions {
             let addr = parse_addr(&k).ok_or_else(|| perr(format!("bad function address '{k}'")))?;
+            if let Some(h) = &f.hle {
+                let ok = h.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !ok {
+                    return Err(perr(format!("hle name '{h}' of {addr:#x} is not an identifier")));
+                }
+                if !hle_names.insert(h.clone()) {
+                    return Err(perr(format!("hle name '{h}' is used twice")));
+                }
+                if raw.exclude_functions.contains(&addr) {
+                    return Err(perr(format!("{addr:#x} is both hle and excluded")));
+                }
+            }
             functions.insert(
                 addr,
                 FuncInfo {
                     name: f.name,
                     flags_live_out: f.flags_live_out,
+                    hle: f.hle,
+                    trace: f.trace,
                 },
             );
         }
@@ -178,7 +204,9 @@ flags_live_out = true
             p.functions[&0x123456],
             FuncInfo {
                 name: "foo".into(),
-                flags_live_out: true
+                flags_live_out: true,
+                hle: None,
+                trace: false,
             }
         );
     }
@@ -221,5 +249,21 @@ reason = "starts with pushfd"
         let d = std::env::temp_dir();
         assert!(Profile::load_for("0123abcd", &d).unwrap().is_none());
         assert!(Profile::load_for("../x", &d).unwrap().is_none());
+    }
+
+    #[test]
+    fn hle_names_are_checked() {
+        let base = "name = \"t\"\nxbe_sha1 = \"ab\"\n";
+        let ok = format!("{base}[functions.\"0x1000\"]\nname = \"a\"\nhle = \"D3D_Clear\"\n");
+        let p = Profile::parse(&ok, Path::new("x")).unwrap();
+        assert_eq!(p.functions[&0x1000].hle.as_deref(), Some("D3D_Clear"));
+        let bad = format!("{base}[functions.\"0x1000\"]\nname = \"a\"\nhle = \"9bad-name\"\n");
+        assert!(Profile::parse(&bad, Path::new("x")).is_err());
+        let dup = format!(
+            "{base}[functions.\"0x1000\"]\nname = \"a\"\nhle = \"X\"\n[functions.\"0x2000\"]\nname = \"b\"\nhle = \"X\"\n"
+        );
+        assert!(Profile::parse(&dup, Path::new("x")).is_err());
+        let excl = format!("{base}exclude_functions = [0x1000]\n[functions.\"0x1000\"]\nname = \"a\"\nhle = \"Y\"\n");
+        assert!(Profile::parse(&excl, Path::new("x")).is_err());
     }
 }

@@ -122,6 +122,8 @@ fn report_lists_hits_unallowed_and_stale_allows() {
             FuncInfo {
                 name: "x".into(),
                 flags_live_out: false,
+                hle: None,
+                trace: false,
             },
         )]),
         allow: vec![

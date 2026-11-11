@@ -12,6 +12,7 @@
 //   uc2_hle, uc2_set_if (here)
 // uc2_safepoint (ABI 3) is the exception: it is the poll itself, and yields
 // directly (token::safepoint) without a scope.
+#include "hle/registry.h"
 #include "hw/mmio.h"
 #include <uc2rt/guest.h>
 
@@ -165,9 +166,9 @@ void uc2_ret_mismatch(GuestContext *, uint32_t expected, uint32_t got) {
   fatal(78, buf);
 }
 
-void uc2_hle(GuestContext *, uint32_t, const char *) {
+void uc2_hle(GuestContext *c, uint32_t addr, const char *name) {
   HookScope scope;
-  fatal(77, "uc2_hle not implemented yet");
+  hle::dispatch(*c, addr, name);
 }
 
 void uc2_set_if(GuestContext *c, uint32_t, uint32_t on) {

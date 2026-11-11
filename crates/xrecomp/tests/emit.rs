@@ -54,6 +54,8 @@ fn profile_with(addr: u32, name: &str) -> Profile {
             FuncInfo {
                 name: name.into(),
                 flags_live_out: false,
+                hle: None,
+                trace: false,
             },
         )]),
     }
