@@ -1,5 +1,6 @@
 #include "gpu/texture.h"
 
+#include <algorithm>
 #include <cstring>
 #include <set>
 
@@ -11,7 +12,7 @@ namespace uc2rt::gpu::texture {
 namespace {
 
 enum Kind { K_BGRA8, K_XRGB8, K_R5G6B5, K_A1R5G5B5, K_X1R5G5B5, K_A4R4G4B4, K_Y8, K_AY8, K_A8, K_A8Y8,
-            K_ABGR8, K_RGBA8, K_I8, K_DXT1, K_DXT3, K_DXT5, K_NONE };
+            K_ABGR8, K_RGBA8, K_BGRA_REV, K_I8, K_DXT1, K_DXT3, K_DXT5, K_NONE };
 
 struct Fmt {
   Kind kind;
@@ -46,7 +47,9 @@ Fmt fmt_of(uint32_t f) {
     case 0x1F: return {K_A8, 1, false};
     case 0x20: return {K_A8Y8, 2, false};
     case 0x3A: return {K_ABGR8, 4, true};
+    case 0x3B: return {K_BGRA_REV, 4, true};
     case 0x3C: return {K_RGBA8, 4, true};
+    case 0x40: return {K_BGRA_REV, 4, false};
     case 0x3F: return {K_ABGR8, 4, false};
     case 0x41: return {K_RGBA8, 4, false};
     default: return {K_NONE, 0, false};
@@ -64,6 +67,7 @@ void to_bgra(Kind k, const uint8_t *p, const uint8_t *palette, uint8_t *o) {
     case K_XRGB8: std::memcpy(o, p, 3); o[3] = 255; break;
     case K_ABGR8: o[0] = p[2]; o[1] = p[1]; o[2] = p[0]; o[3] = p[3]; break;  // bytes R, G, B, A
     case K_RGBA8: o[0] = p[1]; o[1] = p[2]; o[2] = p[3]; o[3] = p[0]; break;  // bytes A, B, G, R
+    case K_BGRA_REV: o[0] = p[3]; o[1] = p[2]; o[2] = p[1]; o[3] = p[0]; break;  // bytes A, R, G, B
     case K_R5G6B5: {
       const uint32_t v = p[0] | (p[1] << 8);
       o[0] = expand5(v & 31); o[1] = expand6((v >> 5) & 63); o[2] = expand5(v >> 11); o[3] = 255;
@@ -109,22 +113,28 @@ void warn_format(uint32_t f) {
 
 }  // namespace
 
-uint32_t swizzle_index(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
-  // Bits interleave x (even) and y (odd) from bit 0 while both dimensions
-  // have bits left; the rest come from the larger one.
+uint32_t swizzle_index3(uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d) {
+  // Bits interleave x, y and z from bit 0 while each dimension has bits
+  // left; the larger dimensions continue alone.
   uint32_t idx = 0, bit = 0;
-  for (uint32_t mw = 1, mh = 1; mw < w || mh < h; mw <<= 1, mh <<= 1) {
-    if (mw < w) {
-      if (x & mw) idx |= 1u << bit;
+  for (uint32_t m = 1; m < w || m < h || m < d; m <<= 1) {
+    if (m < w) {
+      if (x & m) idx |= 1u << bit;
       bit++;
     }
-    if (mh < h) {
-      if (y & mh) idx |= 1u << bit;
+    if (m < h) {
+      if (y & m) idx |= 1u << bit;
+      bit++;
+    }
+    if (m < d) {
+      if (z & m) idx |= 1u << bit;
       bit++;
     }
   }
   return idx;
 }
+
+uint32_t swizzle_index(uint32_t x, uint32_t y, uint32_t w, uint32_t h) { return swizzle_index3(x, y, 0, w, h, 1); }
 
 bool describe(const KelvinState &s, unsigned stage, Desc *d) {
   const uint32_t control0 = s.tex(stage, 0x0c);
@@ -154,12 +164,13 @@ bool describe(const KelvinState &s, unsigned stage, Desc *d) {
     d->height = 1u << ((format >> 24) & 0xF);
     d->depth = dims == 3 ? 1u << ((format >> 28) & 0xF) : 1;
     // A mip chain ends at 1x1.
-    d->levels = std::min(d->levels, std::max(log2u(d->width), log2u(d->height)) + 1);
+    d->levels = std::min(d->levels, std::max({log2u(d->width), log2u(d->height), log2u(d->depth)}) + 1);
   }
-  if (d->depth > 1) {  // 3D textures: later
+  if (d->depth > 1 && (!f.bpp || d->cube)) {  // compressed volumes: not yet
     warn_format(0x100 | d->format);
     return false;
   }
+  if (d->depth > 512) return false;
   if (!d->width || !d->height || d->width > 4096 || d->height > 4096) return false;
   d->out = f.kind == K_DXT1 ? Out::BC1 : f.kind == K_DXT3 ? Out::BC2 : f.kind == K_DXT5 ? Out::BC3 : Out::BGRA8;
   if (f.kind == K_I8) {
@@ -172,8 +183,8 @@ bool describe(const KelvinState &s, unsigned stage, Desc *d) {
 }
 
 namespace {
-uint32_t level_bytes(const Desc &d, Fmt f, uint32_t w, uint32_t h) {
-  if (f.bpp) return w * h * f.bpp;
+uint32_t level_bytes(const Desc &d, Fmt f, uint32_t w, uint32_t h, uint32_t z = 1) {
+  if (f.bpp) return w * h * z * f.bpp;
   const uint32_t bw = std::max(1u, (w + 3) / 4), bh = std::max(1u, (h + 3) / 4);
   return bw * bh * (d.out == Out::BC1 ? 8 : 16);
 }
@@ -183,8 +194,9 @@ uint32_t source_size(const Desc &d) {
   const Fmt f = fmt_of(d.format);
   if (d.linear) return d.pitch * d.height;
   uint32_t total = 0;
-  for (uint32_t l = 0, w = d.width, h = d.height; l < d.levels; l++, w = std::max(1u, w / 2), h = std::max(1u, h / 2))
-    total += level_bytes(d, f, w, h);
+  for (uint32_t l = 0, w = d.width, h = d.height, z = d.depth; l < d.levels;
+       l++, w = std::max(1u, w / 2), h = std::max(1u, h / 2), z = std::max(1u, z / 2))
+    total += level_bytes(d, f, w, h, z);
   if (d.cube) total = ((total + 127) & ~127u) * 6;
   return total;
 }
@@ -212,24 +224,27 @@ bool decode(const Desc &d, std::vector<uint8_t> *out, std::vector<size_t> *level
   }
   const uint32_t faces = d.cube ? 6 : 1;
   uint32_t face_size = 0;
-  for (uint32_t l = 0, w = d.width, h = d.height; l < d.levels; l++, w = std::max(1u, w / 2), h = std::max(1u, h / 2))
-    face_size += level_bytes(d, f, w, h);
+  for (uint32_t l = 0, w = d.width, h = d.height, z = d.depth; l < d.levels;
+       l++, w = std::max(1u, w / 2), h = std::max(1u, h / 2), z = std::max(1u, z / 2))
+    face_size += level_bytes(d, f, w, h, z);
   const uint32_t face_stride = d.cube ? (face_size + 127) & ~127u : face_size;
   for (uint32_t face = 0; face < faces; face++) {
     const uint8_t *p = src + face * face_stride;
-    for (uint32_t l = 0, w = d.width, h = d.height; l < d.levels;
-         l++, w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+    for (uint32_t l = 0, w = d.width, h = d.height, zd = d.depth; l < d.levels;
+         l++, w = std::max(1u, w / 2), h = std::max(1u, h / 2), zd = std::max(1u, zd / 2)) {
       level_off->push_back(out->size());
-      const uint32_t n = level_bytes(d, f, w, h);
+      const uint32_t n = level_bytes(d, f, w, h, zd);
       if (!f.bpp) {  // DXT: blocks as they are
         out->insert(out->end(), p, p + n);
       } else {
         const size_t base = out->size();
-        out->resize(base + size_t(w) * h * 4);
+        out->resize(base + size_t(w) * h * zd * 4);
         uint8_t *o = out->data() + base;
-        for (uint32_t y = 0; y < h; y++)
-          for (uint32_t x = 0; x < w; x++)
-            to_bgra(f.kind, p + size_t(swizzle_index(x, y, w, h)) * f.bpp, palette, o + (size_t(y) * w + x) * 4);
+        for (uint32_t z = 0; z < zd; z++)
+          for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++)
+              to_bgra(f.kind, p + size_t(swizzle_index3(x, y, z, w, h, zd)) * f.bpp, palette,
+                      o + ((size_t(z) * h + y) * w + x) * 4);
       }
       p += n;
     }

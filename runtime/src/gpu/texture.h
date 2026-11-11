@@ -37,5 +37,6 @@ bool decode(const Desc &d, std::vector<uint8_t> *out, std::vector<size_t> *level
 
 // Morton-order index of texel (x, y) in a w x h (powers of two) image.
 uint32_t swizzle_index(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+uint32_t swizzle_index3(uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d);
 
 }  // namespace uc2rt::gpu::texture

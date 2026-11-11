@@ -112,3 +112,27 @@ TEST_CASE("register combiners become compilable GLSL") {
   CHECK(glsl.find("discard") != std::string::npos);
   CHECK(psh::hash(k) == psh::hash(psh::make_key(s, kinds)));
 }
+
+TEST_CASE("swizzle_index3 interleaves x, y and z") {
+  CHECK(texture::swizzle_index3(1, 0, 0, 4, 4, 4) == 1);
+  CHECK(texture::swizzle_index3(0, 1, 0, 4, 4, 4) == 2);
+  CHECK(texture::swizzle_index3(0, 0, 1, 4, 4, 4) == 4);
+  CHECK(texture::swizzle_index3(3, 3, 3, 4, 4, 4) == 63);
+  // A depth of 1 is the 2D order.
+  CHECK(texture::swizzle_index3(5, 2, 0, 8, 4, 1) == texture::swizzle_index(5, 2, 8, 4));
+}
+
+TEST_CASE("every fog mode compiles") {
+  using namespace nv097;
+  for (uint32_t mode : {0x2601u, 0x800u, 0x801u, 0x802u, 0x803u, 0x804u}) {
+    KelvinState s;
+    s.reg[COMBINER_CONTROL >> 2] = 0;
+    s.reg[COMBINER_SPEC_FOG_CW0 >> 2] = (0x13u << 24) | (0x04u << 16) | (0x03u << 8);  // fog.a, v0, fog
+    s.reg[FOG_ENABLE >> 2] = 1;
+    s.reg[FOG_MODE >> 2] = mode;
+    const psh::TexKind kinds[4] = {psh::TexKind::Tex3D, psh::TexKind::None, psh::TexKind::None, psh::TexKind::None};
+    std::string err;
+    CHECK(compiles(psh::to_glsl(psh::make_key(s, kinds)), shaderc_fragment_shader, &err));
+    INFO(err);
+  }
+}

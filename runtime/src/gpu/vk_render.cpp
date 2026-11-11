@@ -77,12 +77,15 @@ struct R {
   std::unordered_map<uint32_t, VkSampler> samplers;
   std::unordered_map<uint32_t, Target> colors, depths;  // by surface offset
   std::unordered_map<uint64_t, Tex> textures;
-  Image dummy2d, dummycube;
+  Image dummy2d, dummycube, dummy3d;
+  std::unordered_map<uint32_t, Image> feedback;  // copies of a surface sampled while it is drawn to
   std::vector<Image> garbage[2];  // destroyed once the frame using them is done
   // The frame being recorded.
   bool rendering = false;
+  bool rendering_target_dirty = false;  // a bound target was transitioned away
   Target *color = nullptr, *depth = nullptr;
   uint64_t frame = 0;
+  uint32_t shown_offset = 0;
   float scale = 1.0f;
   bool failed = false;
   uint64_t draws = 0, skipped = 0;
@@ -130,7 +133,7 @@ uint8_t *alloc(Buffer &b, VkDeviceSize n, VkDeviceSize align, VkDeviceSize *off)
 }
 
 bool make_image(Image *im, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels, bool cube, VkImageUsageFlags usage,
-                bool depth) {
+                bool depth, uint32_t volume = 1) {
   im->format = fmt;
   im->w = w;
   im->h = h;
@@ -140,9 +143,9 @@ bool make_image(Image *im, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels
   im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ci.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-  ci.imageType = VK_IMAGE_TYPE_2D;
+  ci.imageType = volume > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
   ci.format = fmt;
-  ci.extent = {w, h, 1};
+  ci.extent = {w, h, volume};
   ci.mipLevels = levels;
   ci.arrayLayers = im->layers;
   ci.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -158,7 +161,7 @@ bool make_image(Image *im, VkFormat fmt, uint32_t w, uint32_t h, uint32_t levels
   vkBindImageMemory(g.vk->device, im->img, im->mem, 0);
   VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vi.image = im->img;
-  vi.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
+  vi.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : volume > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
   vi.format = fmt;
   vi.subresourceRange = {VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, levels,
                          0, im->layers};
@@ -253,6 +256,8 @@ bool init_once() {
              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false);
   make_image(&g.dummycube, VK_FORMAT_B8G8R8A8_UNORM, 1, 1, 1, true,
              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false);
+  make_image(&g.dummy3d, VK_FORMAT_B8G8R8A8_UNORM, 2, 2, 1, false,
+             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, 2);
   log("gpu: renderer ready (internal resolution x%.2g, depth %s)", double(g.scale),
       g.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? "D32S8" : "D24S8");
   return true;
@@ -272,7 +277,7 @@ void begin_frame() {
   vkBeginCommandBuffer(g.cmd, &bi);
   vkBeginCommandBuffer(g.upload, &bi);
   if (g.dummy2d.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
-    for (Image *im : {&g.dummy2d, &g.dummycube}) {
+    for (Image *im : {&g.dummy2d, &g.dummycube, &g.dummy3d}) {
       transition(g.upload, *im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
       VkClearColorValue cv{};
       cv.float32[3] = 1.0f;
@@ -336,7 +341,8 @@ bool bind_targets(const KelvinState &s, const Surface &sf) {
   Target *c = target(g.colors, color_off, sf.guest_w, sf.guest_h, false);
   Target *d = zeta_off && zfmt ? target(g.depths, zeta_off, sf.guest_w, sf.guest_h, true) : nullptr;
   if (!c) return false;
-  if (g.rendering && c == g.color && d == g.depth) return true;
+  if (g.rendering && c == g.color && d == g.depth && !g.rendering_target_dirty) return true;
+  g.rendering_target_dirty = false;
   end_rendering();
   g.color = c;
   g.depth = d;
@@ -433,6 +439,7 @@ struct PipeKey {
   uint32_t depth_en, depth_func, depth_mask, has_depth;
   uint32_t stencil_en, stencil_func, stencil_fail, stencil_zfail, stencil_zpass;
   uint32_t cull_en, cull_face, front_face;
+  uint32_t bias_en;
 };
 
 uint64_t hash_bytes(const void *p, size_t n) {
@@ -465,6 +472,7 @@ VkPipeline pipeline(const PipeKey &k, VkShaderModule vsm, VkShaderModule fsm) {
   rs.depthClampEnable = g.vk->depth_clamp;
   rs.polygonMode = VK_POLYGON_MODE_FILL;
   rs.lineWidth = 1.0f;
+  rs.depthBiasEnable = k.bias_en;
   rs.cullMode = VK_CULL_MODE_NONE;
   if (k.cull_en) {
     rs.cullMode = k.cull_face == 0x404 ? VK_CULL_MODE_FRONT_BIT
@@ -503,9 +511,9 @@ VkPipeline pipeline(const PipeKey &k, VkShaderModule vsm, VkShaderModule fsm) {
   cbs.pAttachments = &cb;
   const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                 VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
-                                VK_DYNAMIC_STATE_STENCIL_WRITE_MASK};
+                                VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_DEPTH_BIAS};
   VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-  dy.dynamicStateCount = 6;
+  dy.dynamicStateCount = 7;
   dy.pDynamicStates = dyn;
   const VkFormat cf = VK_FORMAT_B8G8R8A8_UNORM;
   VkPipelineRenderingCreateInfo pr{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -562,15 +570,37 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   if (!texture::describe(s, stage, &d)) return nullptr;
   *w = d.width;
   *h = d.height;
-  *kind = d.cube ? psh::TexKind::Cube : d.linear ? psh::TexKind::Rect : psh::TexKind::Tex2D;
+  *kind = d.cube ? psh::TexKind::Cube : d.depth > 1 ? psh::TexKind::Tex3D : d.linear ? psh::TexKind::Rect : psh::TexKind::Tex2D;
   // A surface the game rendered to.
   auto rt = g.colors.find(d.offset);
   if (rt != g.colors.end() && !d.cube) {
     Target &t = rt->second;
-    if (&t == g.color) return nullptr;  // sampling the target being drawn: not supported
     end_rendering();
-    transition(g.cmd, t.im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    return &t.im;
+    if (&t != g.color) {
+      transition(g.cmd, t.im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      return &t.im;
+    }
+    // The surface being drawn to: sample a copy of it as it is now.
+    Image &fb = g.feedback[t.offset];
+    if (!fb.img || fb.w != t.im.w || fb.h != t.im.h) {
+      if (fb.img) g.garbage[g.frame & 1].push_back(fb);
+      fb = Image{};
+      if (!make_image(&fb, VK_FORMAT_B8G8R8A8_UNORM, t.im.w, t.im.h, 1, false,
+                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false)) {
+        g.feedback.erase(t.offset);
+        return nullptr;
+      }
+    }
+    transition(g.cmd, t.im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(g.cmd, fb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy c{};
+    c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.extent = {t.im.w, t.im.h, 1};
+    vkCmdCopyImage(g.cmd, t.im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fb.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &c);
+    transition(g.cmd, fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    g.rendering_target_dirty = true;  // the target left the attachment layout
+    return &fb;
   }
   if (d.out != texture::Out::BGRA8 && !g.vk->bc) {
     warn_once("DXT textures need BC texture support on the GPU");
@@ -591,7 +621,7 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   if (t.im.img) g.garbage[g.frame & 1].push_back(t.im);
   t.im = Image{};
   if (!make_image(&t.im, vk_format(d.out), d.width, d.height, d.levels, d.cube,
-                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false)) {
+                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, d.depth)) {
     t.im = Image{};
     return nullptr;
   }
@@ -611,7 +641,7 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
       VkBufferImageCopy c{};
       c.bufferOffset = off + offs[i];
       c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1};
-      c.imageExtent = {std::max(1u, d.width >> l), std::max(1u, d.height >> l), 1};
+      c.imageExtent = {std::max(1u, d.width >> l), std::max(1u, d.height >> l), std::max(1u, d.depth >> l)};
       copies.push_back(c);
     }
   vkCmdCopyBufferToImage(g.upload, g.staging.buf, t.im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1002,6 +1032,7 @@ void draw(const KelvinState &s) {
   k.cull_en = s.r(CULL_FACE_ENABLE) && !std::getenv("UC2_NO_CULL");
   k.cull_face = s.r(CULL_FACE);
   k.front_face = s.r(FRONT_FACE);
+  k.bias_en = s.r(POLY_OFFSET_FILL_ENABLE) && g.depth;
   if (std::getenv("UC2_CULL_FLIP")) k.front_face ^= 1;
   if (std::getenv("UC2_GPU_RAW")) {  // diagnostics: no tests, no blending, all channels
     k.blend_en = k.depth_en = k.stencil_en = k.cull_en = 0;
@@ -1054,8 +1085,8 @@ void draw(const KelvinState &s) {
       w[i].pBufferInfo = &bufs[i];
     } else {
       const unsigned t = i - 2;
-      const bool cube = kinds[t] == psh::TexKind::Cube;
-      const Image *im = tex[t] ? tex[t] : cube ? &g.dummycube : &g.dummy2d;
+      const bool cube = kinds[t] == psh::TexKind::Cube, vol = kinds[t] == psh::TexKind::Tex3D;
+      const Image *im = tex[t] ? tex[t] : cube ? &g.dummycube : vol ? &g.dummy3d : &g.dummy2d;
       imgs[t] = {sampler_for(s, t, im->levels), im->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
       w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
       w[i].pImageInfo = &imgs[t];
@@ -1074,6 +1105,13 @@ void draw(const KelvinState &s) {
   vkCmdSetStencilReference(g.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, s.r(STENCIL_REF) & 0xFF);
   vkCmdSetStencilCompareMask(g.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, s.r(STENCIL_FUNC_MASK) & 0xFF);
   vkCmdSetStencilWriteMask(g.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, s.r(STENCIL_MASK) & 0xFF);
+  {
+    float slope, units;
+    const uint32_t a = s.r(POLYGON_OFFSET_SCALE), b = s.r(POLYGON_OFFSET_BIAS);
+    std::memcpy(&slope, &a, 4);
+    std::memcpy(&units, &b, 4);
+    vkCmdSetDepthBias(g.cmd, units, 0.0f, slope);
+  }
   vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.ring.buf, &voff);
   vkCmdDraw(g.cmd, count, 1, 0, 0);
 }
@@ -1135,8 +1173,13 @@ void flip(const KelvinState &s) {
     log("gpu: flip %llu: bound colour 0x%08x, last drawn 0x%08x; surfaces:%s", (unsigned long long)g.frame,
         s.r(SURFACE_COLOR_OFFSET), g.color ? g.color->offset : 0, t.c_str());
   }
-  // The surface just finished is the one bound at the flip.
-  Target *shown = g.colors.count(s.r(SURFACE_COLOR_OFFSET)) ? &g.colors[s.r(SURFACE_COLOR_OFFSET)] : g.color;
+  // The surface just finished: the last one drawn to this frame (Direct3D
+  // may already have bound the next back buffer), else the bound one, else
+  // the one shown last time.
+  Target *shown = g.color;
+  if (!shown && g.colors.count(s.r(SURFACE_COLOR_OFFSET))) shown = &g.colors[s.r(SURFACE_COLOR_OFFSET)];
+  if (!shown && g.colors.count(g.shown_offset)) shown = &g.colors[g.shown_offset];
+  if (shown) g.shown_offset = shown->offset;
   if (shown && shown->im.img) {
     const Surface sf = surface_of(s);
     if (sf.aspect_w && sf.aspect_h) display::set_game_size(sf.aspect_w, sf.aspect_h);

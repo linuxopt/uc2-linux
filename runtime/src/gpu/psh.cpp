@@ -148,6 +148,7 @@ Key make_key(const KelvinState &s, const TexKind tex[4]) {
   k.stage_program = s.r(SHADER_STAGE_PROGRAM);
   k.other_input = s.r(SHADER_OTHER_STAGE_INPUT);
   k.alpha_test = s.r(ALPHA_TEST_ENABLE) ? s.r(ALPHA_FUNC) : 0;
+  k.fog_mode = s.r(FOG_ENABLE) ? s.r(FOG_MODE) : 0;
   for (int i = 0; i < 4; i++) k.tex[i] = tex[i];
   return k;
 }
@@ -169,7 +170,17 @@ void fill_uniforms(const KelvinState &s, const TexKind tex[4], const uint32_t te
     u->tex_size[i][0] = tex[i] == TexKind::Rect && tex_w[i] ? 1.0f / float(tex_w[i]) : 1.0f;
     u->tex_size[i][1] = tex[i] == TexKind::Rect && tex_h[i] ? 1.0f / float(tex_h[i]) : 1.0f;
   }
-  unpack_argb(s.r(0x02a8), u->fog_color);  // SET_FOG_COLOR
+  // SET_FOG_COLOR is stored A, B, G, R (from the top), unlike the combiner
+  // factors.
+  const uint32_t fc = s.r(FOG_COLOR);
+  u->fog_color[0] = float(fc & 0xFF) / 255.0f;
+  u->fog_color[1] = float((fc >> 8) & 0xFF) / 255.0f;
+  u->fog_color[2] = float((fc >> 16) & 0xFF) / 255.0f;
+  u->fog_color[3] = float(fc >> 24) / 255.0f;
+  for (int i = 0; i < 3; i++) {
+    const uint32_t v = s.r(FOG_PARAMS + 4 * i);
+    std::memcpy(&u->fog_params[i], &v, 4);
+  }
   u->alpha_ref[0] = float(s.r(ALPHA_REF) & 0xFF) / 255.0f;
 }
 
@@ -182,6 +193,7 @@ std::string to_glsl(const Key &k) {
       "layout(location = 6) in vec4 iFog;\n"
       "layout(set = 0, binding = 1, std140) uniform PS {\n"
       "  vec4 c0[8]; vec4 c1[8]; vec4 fc0; vec4 fc1; vec4 texSize[4]; vec4 fogColor; vec4 alphaRef;\n"
+      "  vec4 fogParams;\n"
       "};\n";
   for (int i = 0; i < 4; i++) {
     const char *type = k.tex[i] == TexKind::Cube ? "samplerCube" : k.tex[i] == TexKind::Tex3D ? "sampler3D" : "sampler2D";
@@ -192,6 +204,19 @@ std::string to_glsl(const Key &k) {
        "  vec4 V0 = iD0, V1 = iD1;\n"
        "  vec4 FOG = vec4(fogColor.rgb, 1.0);\n"
        "  vec4 T0 = vec4(0.0), T1 = vec4(0.0), T2 = vec4(0.0), T3 = vec4(0.0);\n";
+  // Fog: the factor (1 = no fog) from the vertex program's fog coordinate,
+  // into the fog register's alpha.
+  if (k.fog_mode) {
+    const bool abs_mode = k.fog_mode == 0x802 || k.fog_mode == 0x803 || k.fog_mode == 0x804;
+    s += std::string("  { float d = ") + (abs_mode ? "abs(iFog.x)" : "iFog.x") + ";\n";
+    if (k.fog_mode == 0x800 || k.fog_mode == 0x802)
+      s += "    float f = fogParams.x + exp2(d * fogParams.y * 16.0) - 1.5;\n";
+    else if (k.fog_mode == 0x801 || k.fog_mode == 0x803)
+      s += "    float f = fogParams.x + exp2(-d * d * fogParams.y * fogParams.y * 32.0) - 1.5;\n";
+    else
+      s += "    float f = fogParams.x + d * fogParams.y - 1.0;\n";
+    s += "    FOG.a = clamp(f, 0.0, 1.0); }\n";
+  }
   // Texture stages.
   for (int i = 0; i < 4; i++) {
     const uint32_t mode = (k.stage_program >> (5 * i)) & 0x1F;

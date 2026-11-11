@@ -19,6 +19,7 @@ struct Key {
   uint32_t color_icw[8], color_ocw[8], alpha_icw[8], alpha_ocw[8];
   uint32_t control, final0, final1, stage_program, other_input;
   uint32_t alpha_test;  // 0 = off, else the GL compare function (0x200-0x207)
+  uint32_t fog_mode;    // 0 = off, else NV097_SET_FOG_MODE
   TexKind tex[4];
   bool operator==(const Key &o) const;
 };
@@ -32,6 +33,7 @@ struct Uniforms {
   float tex_size[4][4];      // rect textures: texel size (1/width, 1/height)
   float fog_color[4];
   float alpha_ref[4];
+  float fog_params[4];  // SET_FOG_PARAMS
 };
 void fill_uniforms(const KelvinState &s, const TexKind tex[4], const uint32_t tex_w[4], const uint32_t tex_h[4],
                    Uniforms *u);
