@@ -58,16 +58,22 @@ endfunction()
 
 # The runtime library the generated game links against. Everything is hidden
 # except what carries UC2RT_API and the guest hooks (hooks.cpp, below).
-add_library(uc2rt SHARED
-    src/log.cpp src/game.cpp src/hooks.cpp
-    src/mem/guest_memory.cpp src/mem/phys_alloc.cpp src/mem/xbe_loader.cpp)
+set(UC2RT_SOURCES
+    src/log.cpp src/config.cpp src/game.cpp src/hooks.cpp
+    src/mem/guest_memory.cpp src/mem/phys_alloc.cpp src/mem/xbe_loader.cpp
+    src/kernel/dispatch.cpp src/kernel/data_exports.cpp src/cpu/indirect.cpp)
+set(UC2RT_SOURCES_ABS "")
+foreach(f ${UC2RT_SOURCES})
+  list(APPEND UC2RT_SOURCES_ABS ${CMAKE_CURRENT_SOURCE_DIR}/${f})
+endforeach()
+add_library(uc2rt SHARED ${UC2RT_SOURCES})
 target_include_directories(uc2rt PUBLIC include PRIVATE src)
 target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod ${CMAKE_DL_LIBS})
 # Keep the Rust staticlib's symbols internal; only the hooks and UC2RT_API are exported.
 target_link_options(uc2rt PRIVATE -Wl,--exclude-libs,ALL)
 uc2_warnings(uc2rt)
 # The hooks must be visible to the game library; keep C linkage from guest.h.
-set_source_files_properties(src/hooks.cpp PROPERTIES COMPILE_OPTIONS -fvisibility=default)
+set_source_files_properties(src/hooks.cpp src/cpu/indirect.cpp PROPERTIES COMPILE_OPTIONS -fvisibility=default)
 
 add_executable(uc2-run src/main.cpp)
 target_link_libraries(uc2-run PRIVATE uc2rt)

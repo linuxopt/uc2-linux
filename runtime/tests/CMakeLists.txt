@@ -12,16 +12,20 @@ add_test(NAME test_uc2fs COMMAND test_uc2fs)
 
 # Guest memory: the mem sources are compiled into the test (libuc2rt.so keeps
 # them hidden), plus the log and the uc2_mem definition.
-add_executable(test_memory test_memory.cpp
-    ${CMAKE_SOURCE_DIR}/src/mem/guest_memory.cpp
-    ${CMAKE_SOURCE_DIR}/src/mem/phys_alloc.cpp
-    ${CMAKE_SOURCE_DIR}/src/mem/xbe_loader.cpp
-    ${CMAKE_SOURCE_DIR}/src/log.cpp
-    ${CMAKE_SOURCE_DIR}/src/hooks.cpp)
+add_executable(test_memory test_memory.cpp ${UC2RT_SOURCES_ABS})
 target_include_directories(test_memory PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_memory PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 uc2_warnings(test_memory)
 add_test(NAME test_memory COMMAND test_memory)
+
+# Kernel export table, dispatch and indirect calls. ENABLE_EXPORTS so dladdr can
+# see the f_deadbeef symbol the caller_name test defines.
+add_executable(test_dispatch test_dispatch.cpp ${UC2RT_SOURCES_ABS})
+target_include_directories(test_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_dispatch PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+set_target_properties(test_dispatch PROPERTIES ENABLE_EXPORTS ON)
+uc2_warnings(test_dispatch)
+add_test(NAME test_dispatch COMMAND test_dispatch)
 
 # uc2-run --info against a two-function stand-in for the generated game.
 add_library(fake_game SHARED fake_game.c)

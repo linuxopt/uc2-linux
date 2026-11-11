@@ -5,6 +5,7 @@
 
 #include <uc2rt/guest.h>
 
+#include "config.h"
 #include "game.h"
 #include "log.h"
 
@@ -56,6 +57,8 @@ int parse(int argc, char **argv, Args &a) {
 int main(int argc, char **argv) {
   Args a;
   if (int rc = parse(argc, argv, a)) return rc < 0 ? 0 : rc;
+
+  if (!a.data_dir.empty()) uc2rt::config().data_dir = a.data_dir;
 
   if (!a.log.empty()) {
     std::string err;

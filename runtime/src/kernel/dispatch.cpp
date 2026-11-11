@@ -1,0 +1,126 @@
+#include "kernel/dispatch.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+#include "cpu/fpu_guard.h"
+
+namespace uc2rt {
+namespace kernel {
+namespace {
+
+#define KFN(o, n, c, a) {o, #n, false, Conv::c, a, 0},
+#define KDATA(o, n, b) {o, #n, true, Conv::STD, 0, b},
+constexpr ExportInfo kExports[] = {
+#include "kernel/exports.inc"
+};
+#undef KFN
+#undef KDATA
+constexpr size_t kCount = sizeof kExports / sizeof kExports[0];
+static_assert(kCount == MAX_ORDINAL, "exports.inc must cover ordinals 1..MAX_ORDINAL");
+
+std::atomic<KHandler> g_handlers[MAX_ORDINAL + 1]{};
+struct KDataReg {
+  KDataInit init = nullptr;
+  uint32_t bytes_override = 0;
+};
+KDataReg g_kdata_reg[MAX_ORDINAL + 1];
+
+[[noreturn]] void bad_registration(const char *what, const char *name) {
+  std::fprintf(stderr, "uc2rt: bad kernel registration: %s '%s'\n", what, name);
+  fatal(72, std::string("bad kernel registration: ") + what + " '" + name + "'");
+}
+
+}  // namespace
+
+const ExportInfo *exports(size_t *count) {
+  if (count) *count = kCount;
+  return kExports;
+}
+
+const ExportInfo *find_export(uint32_t ord) {
+  // exports.inc is in ordinal order from 1 (checked by the table_complete test).
+  if (ord == 0 || ord > kCount) return nullptr;
+  return kExports[ord - 1].ord == ord ? &kExports[ord - 1] : nullptr;
+}
+
+const ExportInfo *find_export(const char *name) {
+  for (const ExportInfo &e : kExports)
+    if (std::strcmp(e.name, name) == 0) return &e;
+  return nullptr;
+}
+
+void register_handler(const char *name, KHandler fn, bool replace) {
+  const ExportInfo *e = find_export(name);
+  if (!e) bad_registration("no such export", name);
+  if (e->is_data) bad_registration("data export given a handler", name);
+  KHandler old = g_handlers[e->ord].load(std::memory_order_relaxed);
+  if (old && !replace) bad_registration("duplicate handler for", name);
+  g_handlers[e->ord].store(fn, std::memory_order_relaxed);
+}
+
+void clear_handler(const char *name) {
+  if (const ExportInfo *e = find_export(name)) g_handlers[e->ord].store(nullptr);
+}
+
+KHandler handler_for(uint32_t ord) {
+  return ord <= MAX_ORDINAL ? g_handlers[ord].load(std::memory_order_relaxed) : nullptr;
+}
+
+void register_kdata(const char *name, uint32_t bytes_override, KDataInit init) {
+  const ExportInfo *e = find_export(name);
+  if (!e) bad_registration("no such export", name);
+  if (!e->is_data) bad_registration("function export given KDATA contents", name);
+  if (g_kdata_reg[e->ord].init) bad_registration("duplicate KDATA initializer for", name);
+  g_kdata_reg[e->ord] = {init, bytes_override};
+}
+
+bool kdata_has_initializer(uint32_t ord) {
+  return ord <= MAX_ORDINAL && g_kdata_reg[ord].init != nullptr;
+}
+
+// data_exports.cpp
+uint32_t kdata_size(uint32_t ord) {
+  const ExportInfo *e = find_export(ord);
+  if (!e) return 0;
+  return g_kdata_reg[ord].bytes_override ? g_kdata_reg[ord].bytes_override : e->bytes;
+}
+KDataInit kdata_init_fn(uint32_t ord) { return ord <= MAX_ORDINAL ? g_kdata_reg[ord].init : nullptr; }
+
+void call(GuestContext &c, uint32_t ord) {
+  const ExportInfo *e = find_export(ord);
+  if (!e) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "kernel call to ordinal %u, which is not in the export table", ord);
+    fatal(70, buf);
+  }
+  KHandler h = handler_for(ord);
+  if (e->is_data || !h) fatal_unimplemented_export(ord, e->name);
+
+  FpuGuard guard;
+  const uint32_t esp = c.r[ESP];
+  const uint32_t ret = M32(esp);
+  const KArgs args{c.r[ECX], c.r[EDX], esp + 4, e->conv};
+  const uint64_t r = h(c, args);
+  uint32_t pop = 4;
+  if (e->conv == Conv::STD) pop += 4u * e->nargs;
+  else if (e->conv == Conv::FAST && e->nargs > 2) pop += 4u * (e->nargs - 2u);
+  c.r[EAX] = uint32_t(r);
+  c.r[EDX] = uint32_t(r >> 32);
+  c.r[ESP] = esp + pop;
+  c.eip = ret;
+}
+
+}  // namespace kernel
+
+void fatal_unimplemented_export(uint32_t ord, const char *name) {
+  const kernel::ExportInfo *e = kernel::find_export(ord);
+  char buf[256];
+  std::snprintf(buf, sizeof buf, "unimplemented kernel export: ordinal %u %s%s", ord, name,
+                e && e->is_data ? " (a data export, called as a function)" : "");
+  fatal(70, buf);
+}
+
+}  // namespace uc2rt

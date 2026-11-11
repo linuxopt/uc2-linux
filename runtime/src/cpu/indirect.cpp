@@ -1,0 +1,103 @@
+// uc2_call_indirect / uc2_jump_indirect. Compiled with -fvisibility=default
+// (see CMakeLists.txt) so the game library resolves them; C linkage comes from
+// <uc2rt/guest.h>.
+#include "cpu/indirect.h"
+
+#include <dlfcn.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+
+#include "config.h"
+#include "kernel/dispatch.h"
+
+namespace uc2rt {
+namespace {
+const UC2FuncEntry *g_table = nullptr;
+uint32_t g_count = 0;
+std::mutex g_hint_mu;
+
+std::string hints_path() { return config().data_dir + "/build/hints.txt"; }
+}  // namespace
+
+void set_func_table(const UC2FuncEntry *table, uint32_t count) {
+  g_table = table;
+  g_count = count;
+}
+
+const UC2FuncEntry *find_func(uint32_t addr) {
+  uint32_t lo = 0, hi = g_count;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (g_table[mid].addr < addr) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < g_count && g_table[lo].addr == addr ? &g_table[lo] : nullptr;
+}
+
+std::string caller_name(const void *host_addr) {
+  Dl_info di;
+  if (host_addr && dladdr(host_addr, &di) && di.dli_sname && std::strlen(di.dli_sname) == 10 &&
+      std::strncmp(di.dli_sname, "f_", 2) == 0)
+    return di.dli_sname;
+  return "unknown";
+}
+
+bool record_hint(uint32_t target) {
+  char line[16];
+  std::snprintf(line, sizeof line, "0x%08x", target);
+  std::lock_guard<std::mutex> lk(g_hint_mu);
+  const std::string path = hints_path();
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+  if (ec) return false;
+  {
+    std::ifstream in(path);
+    std::string s;
+    while (std::getline(in, s))
+      if (s == line) return true;
+  }
+  std::FILE *f = std::fopen(path.c_str(), "a");
+  if (!f) return false;
+  std::fprintf(f, "%s\n", line);
+  std::fclose(f);
+  return true;
+}
+
+void indirect_miss(uint32_t target, const void *host_return_address) {
+  bool ok = record_hint(target);
+  char buf[512];
+  std::snprintf(buf, sizeof buf, "indirect miss at 0x%08x from %s (%s %s)", target,
+                caller_name(host_return_address).c_str(),
+                ok ? "recorded in" : "could not record in", hints_path().c_str());
+  fatal(71, buf);
+}
+
+}  // namespace uc2rt
+
+void uc2_call_indirect(GuestContext *c, uint32_t target) {
+  // The return address is already pushed, which is what a kernel call expects.
+  if (uc2rt::kernel::is_sentinel(target)) {
+    uc2rt::kernel::call(*c, uc2rt::kernel::sentinel_ordinal(target));
+    return;
+  }
+  const UC2FuncEntry *e = uc2rt::find_func(target);
+  if (!e) uc2rt::indirect_miss(target, __builtin_return_address(0));
+  e->fn(c);
+}
+
+void uc2_jump_indirect(GuestContext *c, uint32_t target) {
+  // A tail jump: the caller's return address is on top of the stack, so a
+  // sentinel target is the same kernel call as above.
+  if (uc2rt::kernel::is_sentinel(target)) {
+    uc2rt::kernel::call(*c, uc2rt::kernel::sentinel_ordinal(target));
+    return;
+  }
+  const UC2FuncEntry *e = uc2rt::find_func(target);
+  if (!e) uc2rt::indirect_miss(target, __builtin_return_address(0));
+  e->fn(c);
+}

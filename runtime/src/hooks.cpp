@@ -1,22 +1,16 @@
-// Placeholder guest hooks: every one reports its name and exits. Later tasks
-// replace them with real implementations. Compiled with -fvisibility=default
+// Guest hooks. uc2_kernel_call is real (kernel/dispatch.cpp), the indirect
+// call/jump live in cpu/indirect.cpp; the rest are placeholders that report
+// their name and exit until later tasks implement them. Compiled with -fvisibility=default
 // (see CMakeLists.txt) so the guest library can resolve them; the C linkage
 // comes from the declarations in <uc2rt/guest.h>.
 #include <uc2rt/guest.h>
 
+#include "kernel/dispatch.h"
 #include "log.h"
 
 uint8_t *uc2_mem = nullptr;
 
-void uc2_call_indirect(GuestContext *, uint32_t) {
-  uc2rt::fatal(77, "uc2_call_indirect not implemented yet");
-}
-void uc2_jump_indirect(GuestContext *, uint32_t) {
-  uc2rt::fatal(77, "uc2_jump_indirect not implemented yet");
-}
-void uc2_kernel_call(GuestContext *, uint32_t) {
-  uc2rt::fatal(77, "uc2_kernel_call not implemented yet");
-}
+void uc2_kernel_call(GuestContext *c, uint32_t ordinal) { uc2rt::kernel::call(*c, ordinal); }
 void uc2_unimpl(GuestContext *, uint32_t, const char *) {
   uc2rt::fatal(77, "uc2_unimpl not implemented yet");
 }
