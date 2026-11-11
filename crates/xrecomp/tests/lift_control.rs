@@ -330,7 +330,7 @@ fn switch_is_a_c_switch_on_the_index_register() {
     let jmp = sw.insts.last().unwrap().ip32();
     let mut want = String::from("  switch (ctx->r[EAX]) {\n");
     for (k, t) in targets.iter().enumerate() {
-        want += &format!("  case {k}: goto L_{t:08x};\n");
+        want += &format!("  case {k}u: goto L_{t:08x};\n");
     }
     want += &format!(
         "  default: uc2_unimpl(ctx, 0x{jmp:08x}u, \"switch out of range\"); return;\n  }}\n"

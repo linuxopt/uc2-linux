@@ -303,7 +303,7 @@ fn switch_back_edge_target_gets_a_safepoint() {
     let mut p = Program::default();
     p.functions.insert(VA, f.clone());
     let c = lift_function(&p, &f, &LiftCtx::default()).unwrap();
-    assert!(c.contains(&format!("  case 0: goto L_{b_va:08x};")), "{c}");
+    assert!(c.contains(&format!("  case 0u: goto L_{b_va:08x};")), "{c}");
     assert!(
         c.contains(&format!(
             "L_{b_va:08x}:;\n{POLL}  /* {b_va:08x}: dec eax */"

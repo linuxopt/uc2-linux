@@ -108,15 +108,19 @@ pub fn lift_function(p: &Program, f: &Function, cx: &LiftCtx) -> Result<String, 
     // Entry calls into the runtime (a hook, then the trace log), then the
     // function as usual.
     let head = format!("void {name}(GuestContext *ctx) {{\n");
-    let mut prologue = String::new();
+    let mut body = body;
     if let Some(h) = info.and_then(|i| i.hook.as_deref()) {
-        prologue += &format!("  uc2_hle(ctx, 0x{:08x}u, \"{h}\");\n", f.start);
+        let prologue = format!("  uc2_hle(ctx, 0x{:08x}u, \"{h}\");\n", f.start);
+        body = body.replacen(&head, &format!("{head}{prologue}"), 1);
     }
     if info.is_some_and(|i| i.trace) {
-        prologue += &format!("  uc2_hle(ctx, 0x{:08x}u, \"@trace\");\n", f.start);
-    }
-    if !prologue.is_empty() {
-        return Ok(body.replacen(&head, &format!("{head}{prologue}"), 1));
+        // Traced: the body becomes `<name>_body`, wrapped by entry and
+        // return logs (`@trace`, `@traceret`).
+        let inner = body.replacen(&head, &format!("static void {name}_body(GuestContext *ctx) {{\n"), 1);
+        body = format!(
+            "{inner}{head}  uc2_hle(ctx, 0x{a:08x}u, \"@trace\");\n  {name}_body(ctx);\n  uc2_hle(ctx, 0x{a:08x}u, \"@traceret\");\n}}\n",
+            a = f.start
+        );
     }
     Ok(body)
 }
