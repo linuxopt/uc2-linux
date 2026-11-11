@@ -17,6 +17,15 @@ UC2RT_API void init();
 // thread spins) and from kernel calls, holding the CPU token.
 UC2RT_API void tick();
 
+// The audio DSP's command mailbox: a dword in RAM where DirectSound posts a
+// command and waits for the DSP firmware to clear it. Without the DSP, the
+// tick acknowledges every command (clears the dword). Idempotent.
+UC2RT_API void add_dsp_mailbox(uint32_t addr);
+
+// Recomputes the GPU's interrupt summary and, when a unit has an enabled
+// interrupt pending, raises the GPU interrupt (vector 0x33).
+void gpu_interrupt();
+
 // A guest store to the hardware range (uc2_mmio_write).
 void on_write(uint32_t addr, uint32_t value, int size);
 

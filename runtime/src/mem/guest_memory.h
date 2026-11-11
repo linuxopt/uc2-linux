@@ -14,6 +14,7 @@ namespace uc2rt::mem {
 
 constexpr uint32_t PAGE_SIZE = 0x1000;
 constexpr uint32_t KERNEL_WINDOW = 0x80000000u;
+constexpr uint32_t WC_WINDOW = 0xF0000000u;  // write-combined alias of physical RAM
 constexpr uint32_t USER_LO = 0x00010000u;   // user range [USER_LO, KERNEL_WINDOW)
 constexpr uint32_t UNMAPPED = 0xFFFFFFFFu;
 

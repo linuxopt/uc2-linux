@@ -1,6 +1,10 @@
 // Run-time library exports (Task 7): counted strings, memory compares, time
 // conversion, NTSTATUS -> Win32 errors, and the exception exports, which end
 // the run with a report (non-local control flow is M4's; docs/notes/m2-eh-design.md).
+#include <dlfcn.h>
+#include <execinfo.h>
+
+#include <cstring>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -58,6 +62,43 @@ const int kMonthDays[2][12] = {{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31},
     for (uint32_t i = 0; i < n; i++) {
       std::snprintf(line, sizeof line, " 0x%08x", M32(record + 0x14 + 4 * i));
       msg += line;
+    }
+    // An MSVC C++ throw: name the thrown types (ThrowInfo -> CatchableTypeArray
+    // -> TypeDescriptor names) and show a string object's text.
+    if (M32(record) == 0xE06D7363u && M32(record + 0x10) >= 3) {
+      const uint32_t obj = M32(record + 0x18), info = M32(record + 0x1C);
+      const uint32_t cta = info ? M32(info + 0xC) : 0;
+      const uint32_t n_types = cta ? std::min<uint32_t>(M32(cta), 8) : 0;
+      for (uint32_t i = 0; i < n_types; i++) {
+        const uint32_t td = M32(M32(cta + 4 + 4 * i) + 4);
+        std::string name;
+        for (uint32_t k = 0; td && k < 120 && uc2_mem[td + 8 + k]; k++) name += char(uc2_mem[td + 8 + k]);
+        msg += "\n  C++ type " + name;
+        // char* / wchar_t* objects: the thrown pointer is stored at obj.
+        const uint32_t str = obj ? M32(obj) : 0;
+        if (str && (name == ".PAD" || name == ".PBD")) {
+          std::string t;
+          for (uint32_t k = 0; k < 200 && uc2_mem[str + k]; k++) t += char(uc2_mem[str + k]);
+          msg += " = \"" + t + "\"";
+        } else if (str && (name == ".PA_W" || name == ".PB_W" || name == ".PAG" || name == ".PBG")) {
+          std::string t;
+          for (uint32_t k = 0; k < 200 && M16(str + 2 * k); k++) t += char(M16(str + 2 * k) & 0x7F);
+          msg += " = L\"" + t + "\"";
+        }
+      }
+    }
+  }
+  // The guest call stack, from the host frames of lifted functions.
+  {
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    msg += "\n  guest call stack:";
+    for (int i = 0; i < n; i++) {
+      Dl_info fi{};
+      if (dladdr(frames[i], &fi) && fi.dli_sname && std::strncmp(fi.dli_sname, "f_", 2) == 0) {
+        msg += ' ';
+        msg += fi.dli_sname;
+      }
     }
   }
   msg += "\n  SEH chain (fs:[0]):";

@@ -1,0 +1,303 @@
+#include "gpu/display.h"
+
+// Vulkan structs are initialised the idiomatic way, {VK_STRUCTURE_TYPE_...}:
+// the remaining fields are zero by design.
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#include <unistd.h>
+#include <vulkan/vulkan.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+namespace uc2rt::display {
+namespace {
+
+struct Vk {
+  VkInstance instance = VK_NULL_HANDLE;
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  VkPhysicalDevice phys = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  uint32_t qfamily = 0;
+  VkQueue queue = VK_NULL_HANDLE;
+  VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+  VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+  VkExtent2D extent{};
+  std::vector<VkImage> images;
+  VkCommandPool pool = VK_NULL_HANDLE;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkSemaphore acquired = VK_NULL_HANDLE;
+  std::vector<VkSemaphore> rendered;  // one per swapchain image
+  VkFence fence = VK_NULL_HANDLE;
+};
+
+std::mutex &g_mu = *new std::mutex;  // the Vulkan queue and swapchain
+SDL_Window *g_window = nullptr;
+Vk g_vk;
+bool g_headless = true;
+std::atomic<bool> g_resized{false};
+std::atomic<uint64_t> g_frames{0};
+uint32_t g_game_w = 640, g_game_h = 480;
+
+bool fail(const char *what) {
+  log("display: %s; running headless", what);
+  return false;
+}
+
+bool pick_device() {
+  uint32_t n = 0;
+  vkEnumeratePhysicalDevices(g_vk.instance, &n, nullptr);
+  std::vector<VkPhysicalDevice> devs(n);
+  vkEnumeratePhysicalDevices(g_vk.instance, &n, devs.data());
+  int best_score = -1;
+  for (VkPhysicalDevice d : devs) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(d, &p);
+    uint32_t qn = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, nullptr);
+    std::vector<VkQueueFamilyProperties> qs(qn);
+    vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, qs.data());
+    for (uint32_t i = 0; i < qn; i++) {
+      VkBool32 present = VK_FALSE;
+      vkGetPhysicalDeviceSurfaceSupportKHR(d, i, g_vk.surface, &present);
+      if (!(qs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !present) continue;
+      const int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
+      if (score > best_score) {
+        best_score = score;
+        g_vk.phys = d;
+        g_vk.qfamily = i;
+      }
+      break;
+    }
+  }
+  if (g_vk.phys) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(g_vk.phys, &p);
+    log("display: Vulkan device %s", p.deviceName);
+  }
+  return g_vk.phys != VK_NULL_HANDLE;
+}
+
+bool create_swapchain() {
+  VkSurfaceCapabilitiesKHR caps;
+  vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
+  uint32_t nf = 0;
+  vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, nullptr);
+  std::vector<VkSurfaceFormatKHR> fmts(nf);
+  vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts.data());
+  VkSurfaceFormatKHR fmt = fmts.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}
+                                        : fmts[0];
+  for (const auto &f : fmts)
+    if (f.format == VK_FORMAT_B8G8R8A8_UNORM) fmt = f;
+  g_vk.format = fmt.format;
+  if (caps.currentExtent.width != 0xFFFFFFFFu) {
+    g_vk.extent = caps.currentExtent;
+  } else {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(g_window, &w, &h);
+    g_vk.extent = {uint32_t(std::max(w, 1)), uint32_t(std::max(h, 1))};
+  }
+  if (g_vk.extent.width == 0 || g_vk.extent.height == 0) return false;  // minimized
+  VkSwapchainCreateInfoKHR ci{};
+  ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+  ci.surface = g_vk.surface;
+  ci.minImageCount = std::max(caps.minImageCount, 3u);
+  if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
+  ci.imageFormat = fmt.format;
+  ci.imageColorSpace = fmt.colorSpace;
+  ci.imageExtent = g_vk.extent;
+  ci.imageArrayLayers = 1;
+  ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  ci.preTransform = caps.currentTransform;
+  ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // vsync; the Graphics tab chooses later
+  ci.clipped = VK_TRUE;
+  ci.oldSwapchain = g_vk.swapchain;
+  VkSwapchainKHR sc;
+  if (vkCreateSwapchainKHR(g_vk.device, &ci, nullptr, &sc) != VK_SUCCESS) return false;
+  if (g_vk.swapchain) vkDestroySwapchainKHR(g_vk.device, g_vk.swapchain, nullptr);
+  g_vk.swapchain = sc;
+  uint32_t ni = 0;
+  vkGetSwapchainImagesKHR(g_vk.device, sc, &ni, nullptr);
+  g_vk.images.resize(ni);
+  vkGetSwapchainImagesKHR(g_vk.device, sc, &ni, g_vk.images.data());
+  for (VkSemaphore s : g_vk.rendered) vkDestroySemaphore(g_vk.device, s, nullptr);
+  g_vk.rendered.assign(ni, VK_NULL_HANDLE);
+  VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+  for (auto &s : g_vk.rendered) vkCreateSemaphore(g_vk.device, &si, nullptr, &s);
+  log("display: swapchain %ux%u, %u images", g_vk.extent.width, g_vk.extent.height, ni);
+  return true;
+}
+
+bool init_vulkan() {
+  Uint32 next = 0;
+  const char *const *exts = SDL_Vulkan_GetInstanceExtensions(&next);
+  if (!exts) return fail("no Vulkan instance extensions for this window system");
+  VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.pApplicationName = "Unreal Championship 2 (uc2-native)";
+  app.apiVersion = VK_API_VERSION_1_1;
+  VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ici.pApplicationInfo = &app;
+  ici.enabledExtensionCount = next;
+  ici.ppEnabledExtensionNames = exts;
+  if (vkCreateInstance(&ici, nullptr, &g_vk.instance) != VK_SUCCESS) return fail("vkCreateInstance failed");
+  if (!SDL_Vulkan_CreateSurface(g_window, g_vk.instance, nullptr, &g_vk.surface))
+    return fail("cannot create a Vulkan surface");
+  if (!pick_device()) return fail("no Vulkan GPU can present to the window");
+  const float prio = 1.0f;
+  VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  qci.queueFamilyIndex = g_vk.qfamily;
+  qci.queueCount = 1;
+  qci.pQueuePriorities = &prio;
+  const char *dext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.queueCreateInfoCount = 1;
+  dci.pQueueCreateInfos = &qci;
+  dci.enabledExtensionCount = 1;
+  dci.ppEnabledExtensionNames = dext;
+  if (vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.device) != VK_SUCCESS) return fail("vkCreateDevice failed");
+  vkGetDeviceQueue(g_vk.device, g_vk.qfamily, 0, &g_vk.queue);
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pci.queueFamilyIndex = g_vk.qfamily;
+  vkCreateCommandPool(g_vk.device, &pci, nullptr, &g_vk.pool);
+  VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  cai.commandPool = g_vk.pool;
+  cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cai.commandBufferCount = 1;
+  vkAllocateCommandBuffers(g_vk.device, &cai, &g_vk.cmd);
+  VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  vkCreateSemaphore(g_vk.device, &si, nullptr, &g_vk.acquired);
+  VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+  vkCreateFence(g_vk.device, &fci, nullptr, &g_vk.fence);
+  if (!create_swapchain()) return fail("cannot create the swapchain");
+  return true;
+}
+
+void barrier(VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+             VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.srcAccessMask = src;
+  b.dstAccessMask = dst;
+  b.oldLayout = from;
+  b.newLayout = to;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.image = img;
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vkCmdPipelineBarrier(g_vk.cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+
+}  // namespace
+
+bool init(const std::string &title, uint32_t width, uint32_t height) {
+  const char *hl = std::getenv("UC2_HEADLESS");
+  if (hl && *hl && *hl != '0') return fail("UC2_HEADLESS is set");
+  if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return fail("no display");
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) return fail(SDL_GetError());
+  g_window = SDL_CreateWindow(title.c_str(), int(width), int(height), SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+  if (!g_window) return fail(SDL_GetError());
+  if (!init_vulkan()) {
+    SDL_DestroyWindow(g_window);
+    g_window = nullptr;
+    return false;
+  }
+  g_headless = false;
+  return true;
+}
+
+bool headless() { return g_headless; }
+
+void run_events(bool (*done)()) {
+  while (!done()) {
+    if (g_headless) {
+      ::usleep(20000);
+      continue;
+    }
+    SDL_Event e;
+    while (SDL_WaitEventTimeout(&e, 20)) {
+      if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        log("display: window closed: ending the run");
+        log_close();
+        std::fflush(nullptr);
+        ::_exit(0);
+      }
+      if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) g_resized = true;
+    }
+  }
+}
+
+void set_game_size(uint32_t width, uint32_t height) {
+  g_game_w = width;
+  g_game_h = height;
+  log("display: the game renders at %ux%u", width, height);
+}
+
+void present_clear(uint32_t argb) {
+  g_frames.fetch_add(1, std::memory_order_relaxed);
+  if (g_headless) return;
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (g_resized.exchange(false)) {
+    vkDeviceWaitIdle(g_vk.device);
+    if (!create_swapchain()) return;
+  }
+  vkWaitForFences(g_vk.device, 1, &g_vk.fence, VK_TRUE, UINT64_MAX);
+  uint32_t idx = 0;
+  VkResult r = vkAcquireNextImageKHR(g_vk.device, g_vk.swapchain, UINT64_MAX, g_vk.acquired, VK_NULL_HANDLE, &idx);
+  if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+    g_resized = true;
+    return;
+  }
+  vkResetFences(g_vk.device, 1, &g_vk.fence);
+  vkResetCommandBuffer(g_vk.cmd, 0);
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkBeginCommandBuffer(g_vk.cmd, &bi);
+  VkImage img = g_vk.images[idx];
+  barrier(img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+  VkClearColorValue cv{};
+  cv.float32[0] = float((argb >> 16) & 0xFF) / 255.0f;
+  cv.float32[1] = float((argb >> 8) & 0xFF) / 255.0f;
+  cv.float32[2] = float(argb & 0xFF) / 255.0f;
+  cv.float32[3] = 1.0f;
+  VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vkCmdClearColorImage(g_vk.cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &range);
+  barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+  vkEndCommandBuffer(g_vk.cmd);
+  const VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.waitSemaphoreCount = 1;
+  si.pWaitSemaphores = &g_vk.acquired;
+  si.pWaitDstStageMask = &wait;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &g_vk.cmd;
+  si.signalSemaphoreCount = 1;
+  si.pSignalSemaphores = &g_vk.rendered[idx];
+  vkQueueSubmit(g_vk.queue, 1, &si, g_vk.fence);
+  VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  pi.waitSemaphoreCount = 1;
+  pi.pWaitSemaphores = &g_vk.rendered[idx];
+  pi.swapchainCount = 1;
+  pi.pSwapchains = &g_vk.swapchain;
+  pi.pImageIndices = &idx;
+  r = vkQueuePresentKHR(g_vk.queue, &pi);
+  if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) g_resized = true;
+}
+
+uint64_t frames() { return g_frames.load(std::memory_order_relaxed); }
+
+void game_size(uint32_t *width, uint32_t *height) {
+  *width = g_game_w;
+  *height = g_game_h;
+}
+
+}  // namespace uc2rt::display

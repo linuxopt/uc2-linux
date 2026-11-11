@@ -235,7 +235,7 @@ UC2_KERNEL(XeUnloadSection) {
 UC2_KERNEL(ExQueryNonVolatileSetting) {
   constexpr uint32_t REG_BINARY = 3, REG_DWORD = 4;
   uint32_t type = REG_DWORD, len = 4, dword = 0;
-  uint8_t bytes[64] = {};
+  uint8_t bytes[256] = {};
   switch (a[0]) {
     case 0x0000: dword = 0; break;              // XC_TIMEZONE_BIAS: UTC
     case 0x0003: case 0x0006: dword = 0; break; // XC_TZ_STD_BIAS / XC_TZ_DLT_BIAS
@@ -259,6 +259,21 @@ UC2_KERNEL(ExQueryNonVolatileSetting) {
     case 0x0102: type = REG_BINARY; len = 16; fill_placeholder(bytes, 16, 0x4F4E4B59); break;  // online key
     case 0x0103: dword = 0x00400100; break;     // XC_FACTORY_AV_REGION: NTSC-M, 60 Hz
     case 0x0104: dword = 1; break;              // XC_FACTORY_GAME_REGION: North America
+    case 0x00FF: {                              // XC_MAX_ALL: the whole 256-byte EEPROM image
+      type = REG_BINARY;
+      len = 256;
+      auto put32 = [&](uint32_t off, uint32_t v) { std::memcpy(bytes + off, &v, 4); };
+      put32(0x2C, 1);                           // game region (encrypted section on hardware)
+      std::memcpy(bytes + 0x34, "000000000001", 12);                      // serial number
+      const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+      std::memcpy(bytes + 0x40, mac, 6);
+      fill_placeholder(bytes + 0x48, 16, 0x4F4E4B59);                     // online key
+      put32(0x58, 0x00400100);                  // video standard: NTSC-M
+      std::memcpy(bytes + 0x68, "UTC", 4);      // standard / daylight time zone names
+      std::memcpy(bytes + 0x6C, "UTC", 4);
+      put32(0x90, 1);                           // language: English
+      put32(0xBC, 1);                           // DVD region
+    } break;
     default:
       log("ExQueryNonVolatileSetting(0x%x): unknown setting", a[0]);
       return 0xC0000034u;  // STATUS_OBJECT_NAME_NOT_FOUND

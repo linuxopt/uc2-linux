@@ -71,6 +71,9 @@ bool init(uint32_t phys_bytes_) {
 
   // All physical RAM at KERNEL_WINDOW + pa.
   map_locked(KERNEL_WINDOW, 0, phys_bytes_, PROT_READ | PROT_WRITE);
+  // And again at WC_WINDOW + pa: the kernel's write-combined view of RAM
+  // (Direct3D and the XMV decoder write GPU-bound data through it).
+  map_locked(WC_WINDOW, 0, phys_bytes_, PROT_READ | PROT_WRITE);
   for (const MmioRange &r : MMIO_RANGES) {
     void *p = mmap(uc2_mem + r.base, r.size, PROT_READ | PROT_WRITE,
                    MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

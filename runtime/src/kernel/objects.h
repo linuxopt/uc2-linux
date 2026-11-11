@@ -237,6 +237,10 @@ GuestThread *thread_from_handle(uint32_t h);
 // True when DPCs or expired timers are waiting for the DPC thread.
 bool dpc_pending();
 
+// A device raised its interrupt: the DPC thread runs the KINTERRUPT
+// connected to `vector` (if any) at its IRQL. Callable from any host thread.
+UC2RT_API void raise_interrupt(uint32_t vector);
+
 // ---- Interrupt objects (objects.cpp) ----------------------------------------------
 
 // The KINTERRUPT connected to `vector`, or 0 (for the device models that

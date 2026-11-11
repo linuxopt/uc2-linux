@@ -6,7 +6,7 @@ FetchContent_MakeAvailable(Catch2)
 
 # Tests link the staticlib built WITH the test-builders feature.
 add_executable(test_uc2fs test_uc2fs.cpp)
-target_link_libraries(test_uc2fs PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain)
+target_link_libraries(test_uc2fs PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain)
 uc2_warnings(test_uc2fs)
 add_test(NAME test_uc2fs COMMAND test_uc2fs)
 
@@ -14,7 +14,7 @@ add_test(NAME test_uc2fs COMMAND test_uc2fs)
 # them hidden), plus the log and the uc2_mem definition.
 add_executable(test_memory test_memory.cpp ${UC2RT_SOURCES_ABS})
 target_include_directories(test_memory PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_memory PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+target_link_libraries(test_memory PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 uc2_warnings(test_memory)
 add_test(NAME test_memory COMMAND test_memory)
 
@@ -27,7 +27,7 @@ file(WRITE ${CMAKE_BINARY_DIR}/gen/repo_root.h
      "#define UC2_REPO_ROOT_STR R\"uc2path(${UC2_REPO_ROOT_REAL})uc2path\"\n")
 add_executable(test_dispatch test_dispatch.cpp ${UC2RT_SOURCES_ABS})
 target_include_directories(test_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/gen)
-target_link_libraries(test_dispatch PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+target_link_libraries(test_dispatch PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 set_target_properties(test_dispatch PROPERTIES ENABLE_EXPORTS ON)
 uc2_warnings(test_dispatch)
 add_test(NAME test_dispatch COMMAND test_dispatch)
@@ -36,7 +36,7 @@ add_test(NAME test_dispatch COMMAND test_dispatch)
 # lifted-style guest code, compiled as C with the generated code's flags.
 add_executable(test_threads test_threads.cpp thread_guest.c ${UC2RT_SOURCES_ABS})
 target_include_directories(test_threads PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_threads PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+target_link_libraries(test_threads PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 set_source_files_properties(thread_guest.c PROPERTIES
     COMPILE_OPTIONS "-std=c11;-fno-strict-aliasing;-fwrapv;-ffp-model=strict;-mno-red-zone")
 uc2_warnings(test_threads)
@@ -46,7 +46,7 @@ add_test(NAME test_threads COMMAND test_threads)
 # sync_guest.c is lifted-style guest code like thread_guest.c.
 add_executable(test_sync test_sync.cpp sync_guest.c ${UC2RT_SOURCES_ABS})
 target_include_directories(test_sync PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_sync PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+target_link_libraries(test_sync PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 set_source_files_properties(sync_guest.c PROPERTIES
     COMPILE_OPTIONS "-std=c11;-fno-strict-aliasing;-fwrapv;-ffp-model=strict;-mno-red-zone")
 uc2_warnings(test_sync)
@@ -55,7 +55,7 @@ add_test(NAME test_sync COMMAND test_sync)
 # NT file system over the disc, the override layer and the save drives (Task 6).
 add_executable(test_fs test_fs.cpp ${UC2RT_SOURCES_ABS})
 target_include_directories(test_fs PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_fs PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+target_link_libraries(test_fs PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 uc2_warnings(test_fs)
 add_test(NAME test_fs COMMAND test_fs)
 

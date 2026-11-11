@@ -20,6 +20,28 @@ flags_live_out = true
 name = "crt_fload_arg"
 flags_live_out = true
 
+# The boot sequence's intro-movie loop (play, present, until the XMV player
+# reports the end or a button skips it). Interim: the player is paced by
+# DirectSound, which is still stubbed, so the movie is skipped
+# (runtime/src/hle/movies.cpp) until M5 replaces DirectSound.
+[functions."0x0002ee50"]
+name = "intro_movie_loop"
+hle = "SkipMovie"
+
+# XAPI XMountUtilityDrive: reads the raw disk's cache-partition table and
+# formats/mounts a cache partition for Z:. Replaced by linking Z: to the
+# runtime's cache-partition directory (runtime/src/hle/xapi.cpp).
+[functions."0x00262dfb"]
+name = "XMountUtilityDrive"
+hle = "XMountUtilityDrive"
+
+# DirectSound: post a command to the audio (GP) DSP and wait for the DSP
+# firmware to clear its mailbox. The hook registers the mailbox so the
+# runtime acknowledges commands (runtime/src/hle/dsound.cpp).
+[functions."0x002f8d05"]
+name = "dsound_gp_command"
+hook = "DspCommandMailbox"
+
 # Known benign hits of the whole-program checks in report.json (R57).
 # Schema: one [[allow]] table per hit, with `check` (a check name from
 # report.json `checks`), `addr` (the address the check reports) and a

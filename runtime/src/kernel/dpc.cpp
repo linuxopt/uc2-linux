@@ -48,7 +48,12 @@ std::condition_variable &g_timer_cv = *new std::condition_variable;
 // Whether the DPC thread has work: read without the lock by dpc_pending()
 // (KfLowerIrql's hot path); written under it by note_work_locked().
 std::atomic<bool> g_work{false};
-void note_work_locked() { g_work.store(!g_dpcs.empty() || !g_expired.empty(), std::memory_order_relaxed); }
+// Raised interrupt vectors waiting for their service routines (FIFO, each
+// vector at most once: a level-style interrupt stays pending until serviced).
+std::deque<uint32_t> &g_irqs = *new std::deque<uint32_t>;
+void note_work_locked() {
+  g_work.store(!g_dpcs.empty() || !g_expired.empty() || !g_irqs.empty(), std::memory_order_relaxed);
+}
 
 std::once_flag g_dpc_once, g_timer_once;
 GuestThread *g_dpc_thread = nullptr;
@@ -120,7 +125,26 @@ void dpc_main(GuestThread &t) {
     {
       blocking_region b;
       std::unique_lock<std::mutex> lk(dispatcher_lock());
-      g_dpc_cv.wait(lk, [] { return !g_dpcs.empty() || !g_expired.empty(); });
+      g_dpc_cv.wait(lk, [] { return !g_dpcs.empty() || !g_expired.empty() || !g_irqs.empty(); });
+    }
+    // Interrupts first, at their device IRQL, as the hardware would: the
+    // service routine (BOOLEAN ServiceRoutine(Interrupt, ServiceContext))
+    // typically queues a DPC, which runs below.
+    for (;;) {
+      uint32_t vector;
+      {
+        std::lock_guard<std::mutex> lk(dispatcher_lock());
+        if (g_irqs.empty()) break;
+        vector = g_irqs.front();
+        g_irqs.pop_front();
+        note_work_locked();
+      }
+      const uint32_t intr = interrupt_for_vector(vector);
+      if (!intr || !M8(intr + kintr::Connected)) continue;
+      set_irql(t.ctx, M8(intr + kintr::Irql));
+      call_guest(t.ctx, M32(intr + kintr::ServiceRoutine), {intr, M32(intr + kintr::ServiceContext)});
+      M32(intr + kintr::ServiceCount) = M32(intr + kintr::ServiceCount) + 1;
+      set_irql(t.ctx, token::DISPATCH_LEVEL);
     }
     for (;;) {
       uint32_t dpc, routine, context, arg1, arg2;
@@ -208,6 +232,16 @@ uint32_t set_timer(uint32_t timer, int64_t due_time, int32_t period, uint32_t dp
 }  // namespace
 
 bool dpc_pending() { return g_work.load(std::memory_order_relaxed); }
+
+void raise_interrupt(uint32_t vector) {
+  ensure_threads();
+  std::lock_guard<std::mutex> lk(dispatcher_lock());
+  for (uint32_t v : g_irqs)
+    if (v == vector) return;  // already pending
+  g_irqs.push_back(vector);
+  note_work_locked();
+  g_dpc_cv.notify_one();
+}
 
 }  // namespace uc2rt::kernel
 

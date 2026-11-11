@@ -1,6 +1,7 @@
 #include "boot.h"
 
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -19,6 +20,7 @@
 #include "cpu/thread.h"
 #include "fs/vfs.h"
 #include "game.h"
+#include "gpu/display.h"
 #include "hw/mmio.h"
 #include "kernel/dispatch.h"
 #include "mem/guest_memory.h"
@@ -117,11 +119,29 @@ void on_dump(int, siginfo_t *, void *uctx) {
   GuestThread *t = thread::current();
   if (t) {
     const GuestContext &c = t->ctx;
+    {  // host call stack: library + offset per frame (resolve with addr2line)
+      void *frames[24];
+      const int n = backtrace(frames, 24);
+      for (int i = 0; i < n; i++) {
+        Dl_info fi{};
+        if (dladdr(frames[i], &fi) && fi.dli_fbase) {
+          std::snprintf(buf, sizeof buf, "dump:   #%d %s+0x%lx %s\n", i, fi.dli_fname ? fi.dli_fname : "?",
+                        (unsigned long)(uintptr_t(frames[i]) - uintptr_t(fi.dli_fbase)),
+                        fi.dli_sname ? fi.dli_sname : "");
+          say(buf);
+        }
+      }
+    }
+    if (!di.dli_saddr && di.dli_fbase) {  // a hidden runtime function: report the library offset
+      std::snprintf(buf, sizeof buf, "dump: guest thread %u in %s+0x%lx\n", t->id,
+                    di.dli_fname ? di.dli_fname : "?", (unsigned long)(pc - uintptr_t(di.dli_fbase)));
+      say(buf);
+    }
     std::snprintf(buf, sizeof buf,
                   "dump: guest thread %u in %s (+0x%lx); last kernel return eip=%08x esp=%08x eax=%08x ecx=%08x "
-                  "edx=%08x stack: %08x %08x %08x %08x\n",
+                  "edx=%08x ebx=%08x ebp=%08x esi=%08x edi=%08x stack: %08x %08x %08x %08x\n",
                   t->id, fn, (unsigned long)(pc - uintptr_t(di.dli_saddr)), c.eip, c.r[ESP], c.r[EAX], c.r[ECX],
-                  c.r[EDX], *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP]),
+                  c.r[EDX], c.r[EBX], c.r[EBP], c.r[ESI], c.r[EDI], *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP]),
                   *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP] + 4),
                   *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP] + 8),
                   *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP] + 12));
@@ -221,6 +241,7 @@ int run(const Options &o) {
   p.tls_template = has_tls ? &tls : nullptr;
   p.start_routine = info.entry;
   p.start_context = 0;
+  display::init("Unreal Championship 2", 1280, 960);
   start_dump_timer();
   GuestThread *main_thread = thread::create(p);
   if (!main_thread) {
@@ -229,7 +250,8 @@ int run(const Options &o) {
   }
   // The XBE's entry thread starts the game's main thread and ends; the game
   // runs until its last thread ends (or a kernel export ends the run).
-  thread::wait_all_guest_threads();
+  // The main thread runs the window until the game's last thread ends.
+  display::run_events([] { return thread::live_guest_threads() == 0; });
   log("boot: every guest thread has ended: treated as a return to the dashboard");
   return 0;
 }
