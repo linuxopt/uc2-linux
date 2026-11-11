@@ -21,6 +21,8 @@ enum Cmd {
         json: bool,
         path: PathBuf,
     },
+    /// List the XBE's sections and linked library versions.
+    Sections { path: PathBuf },
     /// Discover every function and basic block in a supported disc's XBE.
     Discover {
         path: PathBuf,
@@ -198,6 +200,32 @@ fn main() -> ExitCode {
                 (true, false) => 2,
                 (false, _) => 1,
             })
+        }
+        Cmd::Sections { path } => {
+            let fs = match xdvdfs::open(&path) {
+                Ok(fs) => fs,
+                Err(e) => {
+                    eprintln!("error: {}: {e}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            };
+            let x = match fs.read("default.xbe").map_err(|e| e.to_string()).and_then(|b| {
+                xbe::Xbe::parse(b).map_err(|e| e.to_string())
+            }) {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("error: default.xbe: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!("{:<10} {:>10} {:>10} {:>10}", "section", "va", "end", "vsize");
+            for s in &x.sections {
+                println!("{:<10} 0x{:08x} 0x{:08x} 0x{:08x}", s.name, s.va, s.va + s.vsize, s.vsize);
+            }
+            for l in &x.libraries {
+                println!("library {:<10} {}.{}.{}", l.name, l.major, l.minor, l.build);
+            }
+            ExitCode::SUCCESS
         }
         Cmd::Discover {
             path,
