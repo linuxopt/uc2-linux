@@ -1,5 +1,7 @@
 #include "input/input.h"
 
+#include "cpu/time.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -168,15 +170,17 @@ void remove_gamepad(SDL_JoystickID id) {
     }
 }
 
-// UC2_INPUT_SCRIPT="secs:button,...": presses on port 0 for 0.2 s at those
-// times after start (testing without a person at the controls). Buttons:
-// start, back, a, b, x, y, up, down, left, right.
+// UC2_INPUT_SCRIPT="secs:control[/hold],...": port 0 input at those times
+// after boot (the log's timestamps), held for `hold` seconds (default 0.2), for testing without a
+// person at the controls. Controls: start, back, a, b, x, y, black, white,
+// up, down, left, right (D-pad), lt, rt (triggers), lthumb, rthumb (stick
+// clicks), and full stick deflections lx+, lx-, ly+, ly-, rx+, rx-, ry+, ry-
+// (ly+ is forward).
 void scripted(Pad *p) {
   struct Press {
-    double at;
-    std::string button;
+    double at, hold;
+    std::string control;
   };
-  static const auto start = std::chrono::steady_clock::now();
   static std::vector<Press> &script = *[] {
     auto *v = new std::vector<Press>;
     if (const char *s = std::getenv("UC2_INPUT_SCRIPT")) {
@@ -186,26 +190,50 @@ void scripted(Pad *p) {
         const size_t end = std::min(all.find(',', pos), all.size());
         const std::string item = all.substr(pos, end - pos);
         const size_t colon = item.find(':');
-        if (colon != std::string::npos) v->push_back({std::atof(item.c_str()), item.substr(colon + 1)});
+        if (colon != std::string::npos) {
+          std::string control = item.substr(colon + 1);
+          double hold = 0.2;
+          const size_t slash = control.find('/');
+          if (slash != std::string::npos) {
+            hold = std::atof(control.c_str() + slash + 1);
+            control.resize(slash);
+          }
+          v->push_back({std::atof(item.c_str()), hold, control});
+        }
         pos = end + 1;
       }
     }
     return v;
   }();
-  const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  // Seconds since boot: the clock the log's timestamps use.
+  const double t = double(clock::mono_ns()) / 1e9;
   for (const Press &pr : script) {
-    if (t < pr.at || t > pr.at + 0.2) continue;
-    const std::string &b = pr.button;
+    if (t < pr.at || t > pr.at + pr.hold) continue;
+    const std::string &b = pr.control;
     if (b == "start") p->buttons |= START;
     else if (b == "back") p->buttons |= BACK;
     else if (b == "up") p->buttons |= DPAD_UP;
     else if (b == "down") p->buttons |= DPAD_DOWN;
     else if (b == "left") p->buttons |= DPAD_LEFT;
     else if (b == "right") p->buttons |= DPAD_RIGHT;
+    else if (b == "lthumb") p->buttons |= LEFT_THUMB;
+    else if (b == "rthumb") p->buttons |= RIGHT_THUMB;
     else if (b == "a") p->analog[A] = 255;
     else if (b == "b") p->analog[B] = 255;
     else if (b == "x") p->analog[X] = 255;
     else if (b == "y") p->analog[Y] = 255;
+    else if (b == "black") p->analog[BLACK] = 255;
+    else if (b == "white") p->analog[WHITE] = 255;
+    else if (b == "lt") p->analog[LEFT_TRIGGER] = 255;
+    else if (b == "rt") p->analog[RIGHT_TRIGGER] = 255;
+    else if (b == "lx+") p->lx = 32767;
+    else if (b == "lx-") p->lx = -32768;
+    else if (b == "ly+") p->ly = 32767;
+    else if (b == "ly-") p->ly = -32768;
+    else if (b == "rx+") p->rx = 32767;
+    else if (b == "rx-") p->rx = -32768;
+    else if (b == "ry+") p->ry = 32767;
+    else if (b == "ry-") p->ry = -32768;
   }
 }
 

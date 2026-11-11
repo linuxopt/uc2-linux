@@ -130,6 +130,7 @@ void run_guest(GuestThread *t) {
 void *trampoline(void *arg) {
   GuestThread *t = static_cast<GuestThread *>(arg);
   tl_thread = t;
+  t->sched.label = t->params.host_routine ? 0xD0C0D0C0u : t->params.start_routine;
   token::bind(&t->sched, &t->ctx);
   token::acquire();
   if (sigsetjmp(t->exit_jmp, 1) == 0) {

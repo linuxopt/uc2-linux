@@ -45,6 +45,8 @@ struct SchedState {
   std::atomic<uint8_t> if_on{1};         // mirror of EFLAGS.IF
   std::atomic<uint32_t> suspend_count{0};  // futex word (NtSuspendThread)
   std::atomic<int64_t> acquired_ns{0};   // CLOCK_MONOTONIC at the last acquire
+  std::atomic<int64_t> held_ns{0};       // total time holding the token (UC2_SCHED_LOG)
+  uint32_t label = 0;                    // the guest start routine (diagnostics)
   timer_t timer{};
   bool has_timer = false;
 };
@@ -58,6 +60,10 @@ SchedState *self();
 // timer sets) to the calling thread and creates its preemption timer;
 // bind(nullptr, nullptr) unbinds and deletes the timer.
 void bind(SchedState *s, GuestContext *ctx);
+
+// UC2_SCHED_LOG: logs each guest thread's share of the CPU token since the
+// last call (from the 5-second stats line).
+void log_shares();
 
 // Takes the token (FIFO), then passes the suspend gate (a suspended thread
 // gives the token back and sleeps until resumed) and starts a fresh quantum.

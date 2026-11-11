@@ -9,6 +9,7 @@
 #include "hle/xinput.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 
 #include "hle/registry.h"
@@ -75,9 +76,17 @@ UC2_HLE(XInputGetState) {
     hle::hle_return(c, ERROR_DEVICE_NOT_CONNECTED, 8);
     return;
   }
+  // UC2_INPUT_LOG: each new state as the game reads it, and the poll rate.
+  static const bool trace = std::getenv("UC2_INPUT_LOG") != nullptr;
+  static uint32_t polls = 0;
+  polls++;
   if (std::memcmp(&p, &g_last[port], sizeof p) != 0) {
     g_packet[port]++;
     g_last[port] = p;
+    if (trace)
+      log("input: port %u packet %u (poll %u): buttons %04x A %u X %u LT %u RT %u lx %d ly %d rx %d ry %d", port,
+          g_packet[port], polls, p.buttons, p.analog[input::A], p.analog[input::X], p.analog[input::LEFT_TRIGGER],
+          p.analog[input::RIGHT_TRIGGER], p.lx, p.ly, p.rx, p.ry);
   }
   M32(state) = g_packet[port];
   std::memcpy(uc2_mem + state + 4, &p, sizeof p);

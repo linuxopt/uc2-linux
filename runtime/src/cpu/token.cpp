@@ -4,6 +4,16 @@
 // single store. Everything else runs in ordinary thread context.
 #include "cpu/token.h"
 
+#include <cstdio>
+
+#include <cstdlib>
+
+#include <vector>
+
+#include <map>
+
+#include <algorithm>
+
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -37,6 +47,9 @@ int64_t now_ns() {
 }
 
 uint32_t take_ticket() { return g_next.fetch_add(1, std::memory_order_seq_cst); }
+
+std::mutex g_all_mu;
+std::vector<SchedState *> g_all;  // bound guest threads (UC2_SCHED_LOG)
 
 void wait_turn(uint32_t t) {
   for (;;) {
@@ -93,6 +106,24 @@ void on_tick(int, siginfo_t *, void *) {
 
 SchedState *self() { return tl_sched; }
 
+void log_shares() {
+  static const bool on = std::getenv("UC2_SCHED_LOG") != nullptr;
+  if (!on) return;
+  static std::map<SchedState *, int64_t> &last = *new std::map<SchedState *, int64_t>;
+  std::string line = "sched: token held (ms) by start routine:";
+  std::lock_guard<std::mutex> lk(g_all_mu);
+  for (SchedState *s : g_all) {
+    int64_t held = s->held_ns.load(std::memory_order_relaxed);
+    if (s->holds.load(std::memory_order_relaxed)) held += now_ns() - s->acquired_ns.load(std::memory_order_relaxed);
+    const int64_t d = held - last[s];
+    last[s] = held;
+    char b[48];
+    std::snprintf(b, sizeof b, " %08x=%lld", s->label, (long long)(d / 1000000));
+    line += b;
+  }
+  log("%s", line.c_str());
+}
+
 void bind(SchedState *s, GuestContext *ctx) {
   if (s) {
     install_handler();
@@ -103,9 +134,17 @@ void bind(SchedState *s, GuestContext *ctx) {
     if (timer_create(CLOCK_MONOTONIC, &sev, &s->timer) != 0)
       fatal(74, std::string("timer_create for a guest thread failed: ") + std::strerror(errno));
     s->has_timer = true;
+    {
+      std::lock_guard<std::mutex> lk(g_all_mu);
+      g_all.push_back(s);
+    }
     tl_sched = s;
     tl_ctx = ctx;
   } else if (tl_sched) {
+    {
+      std::lock_guard<std::mutex> lk(g_all_mu);
+      g_all.erase(std::remove(g_all.begin(), g_all.end(), tl_sched), g_all.end());
+    }
     if (tl_sched->has_timer) timer_delete(tl_sched->timer);
     tl_sched->has_timer = false;
     tl_ctx = nullptr;
@@ -123,6 +162,8 @@ void acquire() {
 
 void release() {
   if (SchedState *s = tl_sched) {
+    if (s->holds.load(std::memory_order_relaxed))
+      s->held_ns.fetch_add(now_ns() - s->acquired_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
     s->holds.store(0, std::memory_order_relaxed);
     arm(s, false);
   }
@@ -147,6 +188,7 @@ bool yield() {
   // would leave a window in which it is in neither place).
   SchedState *s = tl_sched;
   if (s) {
+    s->held_ns.fetch_add(now_ns() - s->acquired_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
     s->holds.store(0, std::memory_order_relaxed);
     arm(s, false);
   }

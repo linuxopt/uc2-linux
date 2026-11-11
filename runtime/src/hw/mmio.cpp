@@ -37,6 +37,7 @@ void start_vblank() {
       if (++ticks % 300 == 0)
         log("stats: %llu vblanks, %llu GPU kick-offs, %llu methods", (unsigned long long)n,
             (unsigned long long)gpu::kickoffs(), (unsigned long long)gpu::methods_seen());
+      if (ticks % 300 == 0) token::log_shares();
       if (ticks % 300 == 0 && std::getenv("UC2_GPU_HIST")) gpu::log_histogram();
       if (ticks % 300 == 0) apu::log_writes();
       if (ticks == 600 && std::getenv("UC2_APU_SCAN"))
