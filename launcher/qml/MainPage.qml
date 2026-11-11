@@ -8,7 +8,8 @@ Item {
     property Item blurSource: null
     property string gameTitle: ""
     property string logoSource: ""
-    readonly property var tabs: ["Play", "Graphics", "Gameplay", "Controls", "Cheats", "Saves", "About"]
+    property string xbeSha1: ""
+    readonly property var tabs: ["Play", "Graphics", "Gameplay", "Controls", "Cheats", "Saves", "Online", "About"]
 
     Panel {
         anchors.fill: parent
@@ -65,6 +66,7 @@ Item {
                 ControlsTab {}
                 CheatsTab {}
                 SavesTab {}
+                OnlineTab { xbeSha1: root.xbeSha1 }
                 Placeholder { name: qsTr("About") }
             }
         }

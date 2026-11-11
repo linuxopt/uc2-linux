@@ -86,6 +86,7 @@ ApplicationWindow {
             blurSource: backdrop
             gameTitle: win.identity.title || ""
             logoSource: artLogo
+            xbeSha1: win.identity.xbe_sha1 || ""
         }
     }
 }

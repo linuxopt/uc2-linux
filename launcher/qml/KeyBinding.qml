@@ -58,7 +58,8 @@ RowLayout {
         id: btn
         Layout.preferredWidth: 300
         text: row.listening ? qsTr("Press a key or mouse button…") : (row.binding !== "" ? row.binding : qsTr("Unbound"))
-        highlighted: row.listening
+        palette.button: row.listening ? Theme.accent : "#262c38"
+        palette.buttonText: row.listening ? "#101010" : Theme.text
         focusPolicy: Qt.StrongFocus
         onClicked: {
             row.listening = true

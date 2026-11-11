@@ -7,10 +7,12 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QtQml/qqml.h>
 #include <QQuickStyle>
 
 #include "GameIdentifier.h"
 #include "GpuInfo.h"
+#include "LobbyClient.h"
 #include "SaveManager.h"
 #include "Settings.h"
 
@@ -39,6 +41,8 @@ int main(int argc, char *argv[]) {
     GameIdentifier identifier;
     GpuInfo gpuInfo;
     SaveManager saveManager;
+    LobbyClient lobby;
+    qmlRegisterUncreatableType<LobbyClient>("UC2Launcher", 1, 0, "LobbyClient", "use the lobby context property");
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("settings", &settings);
@@ -46,6 +50,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("artLogo", logoUrl);
     engine.rootContext()->setContextProperty("gpuInfo", &gpuInfo);
     engine.rootContext()->setContextProperty("saveManager", &saveManager);
+    engine.rootContext()->setContextProperty("lobby", &lobby);
+    engine.rootContext()->setContextProperty("runtimeAbi", UC2_RUNTIME_ABI);
 
     const bool smoke = qEnvironmentVariableIntValue("UC2_LAUNCHER_SMOKE") != 0;
     QObject::connect(
