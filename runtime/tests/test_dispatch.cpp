@@ -1,10 +1,15 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <regex>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +20,7 @@
 
 #include <uc2rt/uc2fs.h>
 
+#include "repo_root.h"
 #include "config.h"
 #include "cpu/fpu_guard.h"
 #include "cpu/indirect.h"
@@ -136,6 +142,26 @@ UC2_KERNEL(KeStallExecutionProcessor) {
   return 0;
 }
 
+namespace {
+uint16_t g_seen_saved_fcw;
+uint32_t g_seen_saved_mxcsr;
+bool g_have_guard;
+}
+UC2_KERNEL(HalReadSMCTrayState) {  // writes the guest FP state through the guard
+  FpuGuard *g = FpuGuard::current();
+  g_have_guard = g != nullptr;
+  g->set_saved_fcw(0x027F);
+  g->set_saved_mxcsr(0x1FC0);
+  return 0;
+}
+UC2_KERNEL(HalReadSMBusValue) {  // reads the guest FP state through the guard
+  FpuGuard *g = FpuGuard::current();
+  g_have_guard = g != nullptr;
+  g_seen_saved_fcw = g->saved_fcw();
+  g_seen_saved_mxcsr = g->saved_mxcsr();
+  return 0;
+}
+
 // ---- tests -------------------------------------------------------------------
 
 TEST_CASE("stdcall_pop", "[dispatch]") {
@@ -229,6 +255,60 @@ TEST_CASE("fpu_restored", "[dispatch]") {
   REQUIRE(fsw_after == fsw_before);
 }
 
+TEST_CASE("fpu_guard_accessors", "[dispatch]") {
+  REQUIRE(FpuGuard::current() == nullptr);
+  GuestContext c = make_ctx({0x33330009, 1, 2});
+  // Reading: the handler sees the guest's FCW/MXCSR, not the runtime defaults.
+  uc2_set_host_fcw(0x067F);
+  uc2_set_host_mxcsr(0x1F80 | 0x40);
+  uc2_kernel_call(&c, 45);  // HalReadSMBusValue
+  uc2_set_host_fcw(0x037F);
+  uc2_set_host_mxcsr(0x1F80);
+  REQUIRE(g_have_guard);
+  REQUIRE(g_seen_saved_fcw == 0x067F);
+  REQUIRE((g_seen_saved_mxcsr & 0xFFC0) == 0x1FC0);
+  REQUIRE(FpuGuard::current() == nullptr);
+
+  // Writing: what the handler stores is what the guest sees afterwards.
+  GuestContext w = make_ctx({0x4444000A, 1, 2});
+  uc2_set_host_fcw(0x037F);
+  uc2_kernel_call(&w, 9);  // HalReadSMCTrayState
+  uint16_t fcw;
+  __asm__ volatile("fnstcw %0" : "=m"(fcw));
+  const uint32_t mxcsr = _mm_getcsr();
+  uc2_set_host_fcw(0x037F);
+  uc2_set_host_mxcsr(0x1F80);
+  REQUIRE(g_have_guard);
+  REQUIRE(fcw == 0x027F);
+  REQUIRE(mxcsr == 0x1FC0);
+}
+
+TEST_CASE("uc2_import_signatures", "[dispatch]") {
+  // Entries whose calling convention / argument count were wrong in the first
+  // draft; the nxdk .def and UC2's original call sites agree on these.
+  struct Sig { uint32_t ord; const char *name; Conv conv; unsigned nargs; };
+  const Sig sigs[] = {
+      {65, "IoCreateDevice", Conv::STD, 6},
+      {83, "IoStartPacket", Conv::STD, 3},
+      {113, "KeInitializeTimerEx", Conv::STD, 2},
+      {150, "KeSetTimerEx", Conv::STD, 5},
+      {203, "NtOpenSymbolicLinkObject", Conv::STD, 2},
+      {217, "NtQueryVirtualMemory", Conv::STD, 2},
+      {219, "NtReadFile", Conv::STD, 8},
+      {236, "NtWriteFile", Conv::STD, 8},
+      {308, "RtlUnicodeStringToAnsiString", Conv::STD, 3},
+      {349, "XcBlockCryptCBC", Conv::STD, 7},
+  };
+  for (const Sig &s : sigs) {
+    const ExportInfo *e = find_export(s.ord);
+    REQUIRE(e != nullptr);
+    REQUIRE(std::string(e->name) == s.name);
+    REQUIRE_FALSE(e->is_data);
+    REQUIRE(e->conv == s.conv);
+    REQUIRE(e->nargs == s.nargs);
+  }
+}
+
 TEST_CASE("sentinel_call", "[dispatch]") {
   GuestContext c = make_ctx({0x11110007, 1, 2, 3, 4, 5, 6});
   uint32_t esp = c.r[ESP];
@@ -289,6 +369,17 @@ TEST_CASE("indirect_miss", "[dispatch]") {
   std::stringstream s2;
   s2 << in2.rdbuf();
   REQUIRE(s2.str() == "0x00012345\n0x00040000\n");
+  // A hints file whose last line has no newline gets one before the next hint.
+  {
+    std::ofstream out(dir / "build" / "hints.txt", std::ios::binary | std::ios::trunc);
+    out << "0x00000010";
+  }
+  Child r4 = run_child([&] { uc2_jump_indirect(&c, 0x50000); });
+  REQUIRE(r4.exited_with(71));
+  std::ifstream in3(dir / "build" / "hints.txt");
+  std::stringstream s3;
+  s3 << in3.rdbuf();
+  REQUIRE(s3.str() == "0x00000010\n0x00050000\n");
   fs::remove_all(dir.parent_path());
 }
 
@@ -352,6 +443,7 @@ namespace {
 void init_hw(uint8_t *host, uint32_t va, uint32_t bytes) {
   REQUIRE(bytes == 8);
   REQUIRE(host == uc2_mem + va);
+  REQUIRE(kdata_va(322) == va);  // initializers run outside the kernel lock
   std::memcpy(host, "HWINFO!!", 8);
 }
 void init_big(uint8_t *host, uint32_t, uint32_t bytes) {
@@ -460,4 +552,88 @@ TEST_CASE("uc2_imports_named", "[dispatch][iso]") {
   kernel::init(*g_phys);  // later tests keep using the shared allocator
   uc2xbe_free(x);
   uc2fs_close(d);
+}
+
+// The table's argument counts against the original x86 call sites: xrecomp's
+// report.json lists every kernel call with the pushes before it (R7). Uses the
+// lift in $UC2_LIFT_DIR if given, else lifts the disc with $UC2_XRECOMP (default
+// <repo>/target/release/xrecomp) into a temporary directory.
+TEST_CASE("kernel_call_sites", "[dispatch][iso]") {
+  const char *iso = std::getenv("UC2_ISO");
+  if (!iso || !*iso) SKIP("UC2_ISO not set");
+  fs::path dir;
+  bool temp = false;
+  if (const char *ld = std::getenv("UC2_LIFT_DIR"); ld && *ld) {
+    dir = ld;
+  } else {
+    const char *xr = std::getenv("UC2_XRECOMP");
+    std::string exe = xr && *xr ? xr : (fs::path(UC2_REPO_ROOT_STR) / "target/release/xrecomp").string();
+    REQUIRE(fs::exists(exe));
+    dir = fs::temp_directory_path() / ("uc2rt-lift-" + std::to_string(getpid()));
+    temp = true;
+    fflush(nullptr);
+    pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+      int null = open("/dev/null", O_WRONLY);
+      dup2(null, 1);
+      dup2(null, 2);
+      std::string d = dir.string();
+      execl(exe.c_str(), exe.c_str(), "lift", iso, "-o", d.c_str(), (char *)nullptr);
+      _exit(127);
+    }
+    int st = 0;
+    REQUIRE(waitpid(pid, &st, 0) == pid);
+    REQUIRE(WIFEXITED(st));  // 0, or 3 when some instructions are unimplemented (output is still written)
+    REQUIRE((WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == 3));
+  }
+  std::ifstream in(dir / "report.json");
+  REQUIRE(in.good());
+  std::stringstream ss;
+  ss << in.rdbuf();
+  const std::string json = ss.str();
+  if (temp) fs::remove_all(dir);
+  const size_t at = json.find("\"kernel_call_sites\"");
+  REQUIRE(at != std::string::npos);
+  const size_t end = json.find(']', at);
+  const std::string body = json.substr(at, end - at);
+
+  std::map<uint32_t, std::map<int, unsigned>> hist;  // ordinal -> pushes -> sites
+  std::map<uint32_t, unsigned> sites;
+  std::regex re("\"ord\":\\s*(\\d+),\\s*\"site\":\\s*\"[^\"]*\",\\s*\"pushes\":\\s*(-?\\d+)");
+  for (auto it = std::sregex_iterator(body.begin(), body.end(), re); it != std::sregex_iterator(); ++it) {
+    uint32_t ord = uint32_t(std::stoul((*it)[1]));
+    hist[ord][std::stoi((*it)[2])]++;
+    sites[ord]++;
+  }
+  REQUIRE(!sites.empty());
+
+  char err[512];
+  Uc2Disc *d = uc2fs_open(iso, err, sizeof err);
+  REQUIRE(d != nullptr);
+  Uc2Xbe *x = uc2xbe_load(d, err, sizeof err);
+  REQUIRE(x != nullptr);
+  Uc2XbeInfo info;
+  uc2xbe_info(x, &info);
+  std::printf("%5s %-34s %6s %6s %6s\n", "ord", "name", "modal", "table", "sites");
+  unsigned checked = 0;
+  std::vector<std::string> bad;
+  for (uint32_t i = 0; i < info.n_imports; i++) {
+    const ExportInfo *e = find_export(uc2xbe_import(x, i));
+    REQUIRE(e != nullptr);
+    if (e->is_data || e->conv == Conv::CDECL || sites[e->ord] < 2) continue;
+    int expect = e->conv == Conv::FAST ? std::max(int(e->nargs) - 2, 0) : int(e->nargs);
+    int modal = 0;
+    unsigned best = 0;
+    for (auto &[p, n] : hist[e->ord])
+      if (n > best) { best = n; modal = p; }  // ties: the smaller push count (map order)
+    std::printf("%5u %-34s %6d %6d %6u\n", e->ord, e->name, modal, expect, sites[e->ord]);
+    checked++;
+    if (modal != expect) bad.push_back(std::string(e->name) + " modal " + std::to_string(modal) + " table " + std::to_string(expect));
+  }
+  uc2xbe_free(x);
+  uc2fs_close(d);
+  for (auto &b : bad) std::printf("MISMATCH %s\n", b.c_str());
+  REQUIRE(checked > 50);
+  REQUIRE(bad.empty());
 }

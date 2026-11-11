@@ -55,14 +55,21 @@ bool record_hint(uint32_t target) {
   std::error_code ec;
   std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
   if (ec) return false;
+  bool needs_newline = false;
   {
-    std::ifstream in(path);
+    std::ifstream in(path, std::ios::binary);
     std::string s;
     while (std::getline(in, s))
       if (s == line) return true;
+    std::ifstream tail(path, std::ios::binary | std::ios::ate);
+    if (tail && tail.tellg() > 0) {
+      tail.seekg(-1, std::ios::end);
+      needs_newline = tail.get() != '\n';
+    }
   }
   std::FILE *f = std::fopen(path.c_str(), "a");
   if (!f) return false;
+  if (needs_newline) std::fputc('\n', f);
   std::fprintf(f, "%s\n", line);
   std::fclose(f);
   return true;

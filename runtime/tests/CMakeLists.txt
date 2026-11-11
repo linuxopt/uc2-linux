@@ -20,8 +20,13 @@ add_test(NAME test_memory COMMAND test_memory)
 
 # Kernel export table, dispatch and indirect calls. ENABLE_EXPORTS so dladdr can
 # see the f_deadbeef symbol the caller_name test defines.
+# The repo root goes into a generated header as a raw string (the checkout path
+# has spaces, commas and parentheses, which a -D would have to escape).
+get_filename_component(UC2_REPO_ROOT_REAL ${UC2_REPO_ROOT} REALPATH)
+file(WRITE ${CMAKE_BINARY_DIR}/gen/repo_root.h
+     "#define UC2_REPO_ROOT_STR R\"uc2path(${UC2_REPO_ROOT_REAL})uc2path\"\n")
 add_executable(test_dispatch test_dispatch.cpp ${UC2RT_SOURCES_ABS})
-target_include_directories(test_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(test_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/gen)
 target_link_libraries(test_dispatch PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 set_target_properties(test_dispatch PROPERTIES ENABLE_EXPORTS ON)
 uc2_warnings(test_dispatch)

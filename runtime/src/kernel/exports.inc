@@ -1,23 +1,24 @@
-// Xbox kernel (xboxkrnl.exe) export table, retail 5849-era: ordinals 1..366.
+// Xbox kernel (xboxkrnl.exe) export table, retail 5838 kernel: ordinals 1..366.
 // X-macro, expanded by dispatch.cpp and the tests:
 //   KFN(ord, Name, CONV, nargs)   function export; CONV is STD, FAST or CDECL;
 //                                 nargs counts 32-bit argument slots (a FAST
-//                                 export's first two go in ECX and EDX).
+//                                 export's first two go in ECX and EDX). For
+//                                 CDECL (variadic) exports nargs is only
+//                                 indicative: the caller pops the arguments.
 //   KDATA(ord, Name, bytes)       data export; the slot holds the guest address
 //                                 of a runtime-owned object of `bytes` bytes.
-// Authored in this repo from public documentation of the kernel's export list
-// and of the public NT/Xbox kernel prototypes; no source was copied:
-//   - XboxDev wiki, "Kernel" page, section "Kernel exports"
-//     (https://xboxdevwiki.net/Kernel): names, order, calling conventions.
-//     The wiki table was cross-checked against known ordinals (for example
-//     NtClose 187, NtReadFile 219, RtlEnterCriticalSection 277, KeTickCount
-//     156, XboxKrnlVersion 324, HalWriteSMCScratchRegister 366).
-//   - The public Windows NT/DDK prototypes (ntddk.h / ntifs.h documentation)
-//     of the NT-derived exports, for argument slot counts.
-//   - Public Xbox homebrew prototypes (XDK-era names; the Open Xbox/nxdk
-//     headers document the Xbox-specific ones) for the rest.
-// Ordinals 367 and up are not exported by the retail kernel (the wiki lists
-// only profiling/devkit extras there), so the table ends at 366.
+//
+// Source of ordinals, names, calling conventions and argument counts: the
+// nxdk export definition lib/xboxkrnl/xboxkrnl.exe.def (CC0-1.0,
+// https://github.com/XboxDev/nxdk): `Name@N` is stdcall with N/4 stack
+// arguments, `@Name@N` is fastcall with N/4 arguments in total (the first two in
+// ECX/EDX), a bare name is cdecl, DATA is a data export. All 366 entries were
+// checked against it by script (zero mismatches), and the argument counts of
+// UC2's imports against the original x86 call sites (the gated
+// kernel_call_sites test). Ordinals 367 and up are not exported by the retail
+// kernel (the .def lists only devkit MmDbg* entries from 374), so the table
+// ends at 366. Earlier drafts of this file were cross-checked with the XboxDev
+// wiki "Kernel" page.
 //
 // Data sizes are the byte sizes of the documented types: KSYSTEM_TIME 12,
 // ULONG 4, STRING / OBJECT_STRING 8, BOOLEAN 1, XBOX_KEY_DATA 16,
@@ -26,11 +27,7 @@
 // XboxAlternateSignatureKeys 16 keys * 16, XePublicKeyData UCHAR[284].
 // Guesses (the layout is not public in detail; sized generously, and the task
 // that implements the export confirms or overrides it with UC2_KDATA's size
-// override): MmGlobalData 64, IdexChannelObject 256.
-//
-// `/* argc unverified */` marks an entry whose argument slot count or
-// calling convention is not certain from public prototypes; the task that
-// implements the handler confirms it.
+// override): MmGlobalData 64, IdexChannelObject 512.
 
 KFN(1, AvGetSavedDataAddress, STD, 0)
 KFN(2, AvSendTVEncoderOption, STD, 4)
@@ -38,11 +35,11 @@ KFN(3, AvSetDisplayMode, STD, 6)
 KFN(4, AvSetSavedDataAddress, STD, 1)
 KFN(5, DbgBreakPoint, STD, 0)
 KFN(6, DbgBreakPointWithStatus, STD, 1)
-KFN(7, DbgLoadImageSymbols, STD, 3) /* argc unverified */
+KFN(7, DbgLoadImageSymbols, STD, 3)
 KFN(8, DbgPrint, CDECL, 1)
 KFN(9, HalReadSMCTrayState, STD, 2)
 KFN(10, DbgPrompt, STD, 3)
-KFN(11, DbgUnLoadImageSymbols, STD, 3) /* argc unverified */
+KFN(11, DbgUnLoadImageSymbols, STD, 3)
 KFN(12, ExAcquireReadWriteLockExclusive, STD, 1)
 KFN(13, ExAcquireReadWriteLockShared, STD, 1)
 KFN(14, ExAllocatePool, STD, 1)
@@ -50,27 +47,27 @@ KFN(15, ExAllocatePoolWithTag, STD, 2)
 KDATA(16, ExEventObjectType, 28)
 KFN(17, ExFreePool, STD, 1)
 KFN(18, ExInitializeReadWriteLock, STD, 1)
-KFN(19, ExInterlockedAddLargeInteger, STD, 4) /* argc unverified */
+KFN(19, ExInterlockedAddLargeInteger, STD, 4)
 KFN(20, ExInterlockedAddLargeStatistic, FAST, 2)
 KFN(21, ExInterlockedCompareExchange64, FAST, 3)
 KDATA(22, ExMutantObjectType, 28)
-KFN(23, ExQueryPoolBlockSize, STD, 1) /* argc unverified */
+KFN(23, ExQueryPoolBlockSize, STD, 1)
 KFN(24, ExQueryNonVolatileSetting, STD, 5)
-KFN(25, ExReadWriteRefurbInfo, STD, 3) /* argc unverified */
+KFN(25, ExReadWriteRefurbInfo, STD, 3)
 KFN(26, ExRaiseException, STD, 1)
 KFN(27, ExRaiseStatus, STD, 1)
 KFN(28, ExReleaseReadWriteLock, STD, 1)
 KFN(29, ExSaveNonVolatileSetting, STD, 4)
 KDATA(30, ExSemaphoreObjectType, 28)
 KDATA(31, ExTimerObjectType, 28)
-KFN(32, ExfInterlockedInsertHeadList, FAST, 2) /* argc unverified */
-KFN(33, ExfInterlockedInsertTailList, FAST, 2) /* argc unverified */
-KFN(34, ExfInterlockedRemoveHeadList, FAST, 1) /* argc unverified */
+KFN(32, ExfInterlockedInsertHeadList, FAST, 2)
+KFN(33, ExfInterlockedInsertTailList, FAST, 2)
+KFN(34, ExfInterlockedRemoveHeadList, FAST, 1)
 KFN(35, FscGetCacheSize, STD, 0)
 KFN(36, FscInvalidateIdleBlocks, STD, 0)
 KFN(37, FscSetCacheSize, STD, 1)
 KFN(38, HalClearSoftwareInterrupt, FAST, 1)
-KFN(39, HalDisableSystemInterrupt, STD, 2)
+KFN(39, HalDisableSystemInterrupt, STD, 1)
 KDATA(40, HalDiskCachePartitionCount, 4)
 KDATA(41, HalDiskModelNumber, 8)
 KDATA(42, HalDiskSerialNumber, 8)
@@ -90,14 +87,14 @@ KFN(55, InterlockedExchangeAdd, FAST, 2)
 KFN(56, InterlockedFlushSList, FAST, 1)
 KFN(57, InterlockedPopEntrySList, FAST, 1)
 KFN(58, InterlockedPushEntrySList, FAST, 2)
-KFN(59, IoAllocateIrp, STD, 2)
+KFN(59, IoAllocateIrp, STD, 1)
 KFN(60, IoBuildAsynchronousFsdRequest, STD, 6)
 KFN(61, IoBuildDeviceIoControlRequest, STD, 9)
 KFN(62, IoBuildSynchronousFsdRequest, STD, 7)
 KFN(63, IoCheckShareAccess, STD, 5)
 KDATA(64, IoCompletionObjectType, 28)
-KFN(65, IoCreateDevice, STD, 5)
-KFN(66, IoCreateFile, STD, 9) /* argc unverified */
+KFN(65, IoCreateDevice, STD, 6)
+KFN(66, IoCreateFile, STD, 10)
 KFN(67, IoCreateSymbolicLink, STD, 2)
 KFN(68, IoDeleteDevice, STD, 1)
 KFN(69, IoDeleteSymbolicLink, STD, 1)
@@ -114,7 +111,7 @@ KFN(79, IoSetIoCompletion, STD, 5)
 KFN(80, IoSetShareAccess, STD, 4)
 KFN(81, IoStartNextPacket, STD, 1)
 KFN(82, IoStartNextPacketByKey, STD, 2)
-KFN(83, IoStartPacket, STD, 4)
+KFN(83, IoStartPacket, STD, 3)
 KFN(84, IoSynchronousDeviceIoControlRequest, STD, 8)
 KFN(85, IoSynchronousFsdRequest, STD, 5)
 KFN(86, IofCallDriver, FAST, 2)
@@ -136,7 +133,7 @@ KFN(101, KeEnterCriticalRegion, STD, 0)
 KDATA(102, MmGlobalData, 64)
 KFN(103, KeGetCurrentIrql, STD, 0)
 KFN(104, KeGetCurrentThread, STD, 0)
-KFN(105, KeInitializeApc, STD, 8)
+KFN(105, KeInitializeApc, STD, 7)
 KFN(106, KeInitializeDeviceQueue, STD, 1)
 KFN(107, KeInitializeDpc, STD, 3)
 KFN(108, KeInitializeEvent, STD, 3)
@@ -144,7 +141,7 @@ KFN(109, KeInitializeInterrupt, STD, 7)
 KFN(110, KeInitializeMutant, STD, 2)
 KFN(111, KeInitializeQueue, STD, 2)
 KFN(112, KeInitializeSemaphore, STD, 3)
-KFN(113, KeInitializeTimerEx, STD, 3)
+KFN(113, KeInitializeTimerEx, STD, 2)
 KFN(114, KeInsertByKeyDeviceQueue, STD, 3)
 KFN(115, KeInsertDeviceQueue, STD, 2)
 KFN(116, KeInsertHeadQueue, STD, 2)
@@ -181,7 +178,7 @@ KFN(146, KeSetEventBoostPriority, STD, 2)
 KFN(147, KeSetPriorityProcess, STD, 2)
 KFN(148, KeSetPriorityThread, STD, 2)
 KFN(149, KeSetTimer, STD, 4)
-KFN(150, KeSetTimerEx, STD, 6)
+KFN(150, KeSetTimerEx, STD, 5)
 KFN(151, KeStallExecutionProcessor, STD, 1)
 KFN(152, KeSuspendThread, STD, 1)
 KFN(153, KeSynchronizeExecution, STD, 3)
@@ -232,15 +229,15 @@ KFN(197, NtDuplicateObject, STD, 3)
 KFN(198, NtFlushBuffersFile, STD, 2)
 KFN(199, NtFreeVirtualMemory, STD, 3)
 KFN(200, NtFsControlFile, STD, 10)
-KFN(201, NtOpenDirectoryObject, STD, 3)
+KFN(201, NtOpenDirectoryObject, STD, 2)
 KFN(202, NtOpenFile, STD, 6)
-KFN(203, NtOpenSymbolicLinkObject, STD, 3)
+KFN(203, NtOpenSymbolicLinkObject, STD, 2)
 KFN(204, NtProtectVirtualMemory, STD, 4)
 KFN(205, NtPulseEvent, STD, 2)
 KFN(206, NtQueueApcThread, STD, 5)
 KFN(207, NtQueryDirectoryFile, STD, 10)
-KFN(208, NtQueryDirectoryObject, STD, 5)
-KFN(209, NtQueryEvent, STD, 2) /* argc unverified */
+KFN(208, NtQueryDirectoryObject, STD, 6)
+KFN(209, NtQueryEvent, STD, 2)
 KFN(210, NtQueryFullAttributesFile, STD, 2)
 KFN(211, NtQueryInformationFile, STD, 5)
 KFN(212, NtQueryIoCompletion, STD, 2)
@@ -248,10 +245,10 @@ KFN(213, NtQueryMutant, STD, 2)
 KFN(214, NtQuerySemaphore, STD, 2)
 KFN(215, NtQuerySymbolicLinkObject, STD, 3)
 KFN(216, NtQueryTimer, STD, 2)
-KFN(217, NtQueryVirtualMemory, STD, 3)
+KFN(217, NtQueryVirtualMemory, STD, 2)
 KFN(218, NtQueryVolumeInformationFile, STD, 5)
-KFN(219, NtReadFile, STD, 9)
-KFN(220, NtReadFileScatter, STD, 9)
+KFN(219, NtReadFile, STD, 8)
+KFN(220, NtReadFileScatter, STD, 8)
 KFN(221, NtReleaseMutant, STD, 2)
 KFN(222, NtReleaseSemaphore, STD, 3)
 KFN(223, NtRemoveIoCompletion, STD, 5)
@@ -263,18 +260,18 @@ KFN(228, NtSetSystemTime, STD, 2)
 KFN(229, NtSetTimerEx, STD, 8)
 KFN(230, NtSignalAndWaitForSingleObjectEx, STD, 5)
 KFN(231, NtSuspendThread, STD, 2)
-KFN(232, NtUserIoApcDispatcher, STD, 3) /* argc unverified */
+KFN(232, NtUserIoApcDispatcher, STD, 3)
 KFN(233, NtWaitForSingleObject, STD, 3)
 KFN(234, NtWaitForSingleObjectEx, STD, 4)
 KFN(235, NtWaitForMultipleObjectsEx, STD, 6)
-KFN(236, NtWriteFile, STD, 9)
-KFN(237, NtWriteFileGather, STD, 9)
+KFN(236, NtWriteFile, STD, 8)
+KFN(237, NtWriteFileGather, STD, 8)
 KFN(238, NtYieldExecution, STD, 0)
 KFN(239, ObCreateObject, STD, 4)
 KDATA(240, ObDirectoryObjectType, 28)
 KFN(241, ObInsertObject, STD, 4)
 KFN(242, ObMakeTemporaryObject, STD, 1)
-KFN(243, ObOpenObjectByName, STD, 5)
+KFN(243, ObOpenObjectByName, STD, 4)
 KFN(244, ObOpenObjectByPointer, STD, 3)
 KDATA(245, ObpObjectHandleTable, 48)
 KFN(246, ObReferenceObjectByHandle, STD, 3)
@@ -338,8 +335,8 @@ KFN(303, RtlRaiseStatus, STD, 1)
 KFN(304, RtlTimeFieldsToTime, STD, 2)
 KFN(305, RtlTimeToTimeFields, STD, 2)
 KFN(306, RtlTryEnterCriticalSection, STD, 1)
-KFN(307, RtlUlongByteSwap, FAST, 1) /* argc unverified */
-KFN(308, RtlUnicodeStringToAnsiString, FAST, 3) /* argc unverified */
+KFN(307, RtlUlongByteSwap, FAST, 1)
+KFN(308, RtlUnicodeStringToAnsiString, STD, 3)
 KFN(309, RtlUnicodeStringToInteger, STD, 3)
 KFN(310, RtlUnicodeToMultiByteN, STD, 5)
 KFN(311, RtlUnicodeToMultiByteSize, STD, 3)
@@ -372,29 +369,29 @@ KFN(337, XcSHAFinal, STD, 2)
 KFN(338, XcRC4Key, STD, 3)
 KFN(339, XcRC4Crypt, STD, 3)
 KFN(340, XcHMAC, STD, 7)
-KFN(341, XcPKEncPublic, STD, 4)
-KFN(342, XcPKDecPrivate, STD, 4)
+KFN(341, XcPKEncPublic, STD, 3)
+KFN(342, XcPKDecPrivate, STD, 3)
 KFN(343, XcPKGetKeyLen, STD, 1)
 KFN(344, XcVerifyPKCS1Signature, STD, 3)
 KFN(345, XcModExp, STD, 5)
 KFN(346, XcDESKeyParity, STD, 2)
 KFN(347, XcKeyTable, STD, 3)
 KFN(348, XcBlockCrypt, STD, 5)
-KFN(349, XcBlockCryptCBC, STD, 6)
+KFN(349, XcBlockCryptCBC, STD, 7)
 KFN(350, XcCryptService, STD, 2)
 KFN(351, XcUpdateCrypto, STD, 2)
-KFN(352, RtlRip, STD, 3) /* argc unverified */
+KFN(352, RtlRip, STD, 3)
 KDATA(353, XboxLANKey, 16)
 KDATA(354, XboxAlternateSignatureKeys, 256)
 KDATA(355, XePublicKeyData, 284)
 KDATA(356, HalBootSMCVideoMode, 4)
-KDATA(357, IdexChannelObject, 256)
+KDATA(357, IdexChannelObject, 512)
 KFN(358, HalIsResetOrShutdownPending, STD, 0)
 KFN(359, IoMarkIrpMustComplete, STD, 1)
 KFN(360, HalInitiateShutdown, STD, 0)
-KFN(361, RtlSnprintf, CDECL, 3) /* argc unverified */
-KFN(362, RtlSprintf, CDECL, 2) /* argc unverified */
-KFN(363, RtlVsnprintf, CDECL, 4) /* argc unverified */
-KFN(364, RtlVsprintf, CDECL, 3) /* argc unverified */
+KFN(361, RtlSnprintf, CDECL, 3)
+KFN(362, RtlSprintf, CDECL, 2)
+KFN(363, RtlVsnprintf, CDECL, 4)
+KFN(364, RtlVsprintf, CDECL, 3)
 KFN(365, HalEnableSecureTrayEject, STD, 0)
 KFN(366, HalWriteSMCScratchRegister, STD, 1)

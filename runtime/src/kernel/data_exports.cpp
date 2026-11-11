@@ -46,6 +46,10 @@ void init_thunks(const Uc2Xbe *x) {
 }
 
 void init_thunks(uint32_t thunk_va, const uint32_t *ords, size_t n) {
+  // Initializers run after the lock is released, so they may call kdata_va().
+  struct Pending { KDataInit fn; uint32_t va, size; };
+  std::vector<Pending> pending;
+  {
   std::lock_guard<std::mutex> lk(g_mu);
   // Validate first, and size the objects still to be allocated.
   std::vector<uint32_t> fresh;  // data ordinals without an object yet
@@ -76,13 +80,15 @@ void init_thunks(uint32_t thunk_va, const uint32_t *ords, size_t n) {
       const uint32_t va = mem::KERNEL_WINDOW + pa + off;
       g_kdata_va[ord] = va;
       off += (size + 15u) & ~15u;
-      if (KDataInit init = kdata_init_fn(ord)) init(uc2_mem + va, va, size);
+      if (KDataInit init = kdata_init_fn(ord)) pending.push_back({init, va, size});
     }
   }
   for (size_t i = 0; i < n; i++) {
     const ExportInfo *e = find_export(ords[i]);
     M32(thunk_va + 4u * uint32_t(i)) = e->is_data ? g_kdata_va[e->ord] : sentinel_for(e->ord);
   }
+  }
+  for (const Pending &p : pending) p.fn(uc2_mem + p.va, p.va, p.size);
 }
 
 }  // namespace uc2rt::kernel

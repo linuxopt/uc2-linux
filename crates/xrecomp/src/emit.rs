@@ -84,6 +84,8 @@ struct Report<'a> {
     checks: BTreeMap<&'static str, CheckReport<'a>>,
     functions: usize,
     instructions: usize,
+    /// Every kernel call with the pushes before it (see [`crate::callsites`]).
+    kernel_call_sites: Vec<crate::callsites::CallSite>,
     rejected_seeds: usize,
     shards: usize,
     stale_allows: Vec<StaleAllow<'a>>,
@@ -349,6 +351,7 @@ pub fn emit_with_threads(
             .flat_map(|f| f.blocks.values())
             .map(|b| b.insts.len())
             .sum(),
+        kernel_call_sites: crate::callsites::kernel_call_sites(p, &cx.kernel_slots),
         rejected_seeds: p.rejected_seeds,
         shards,
         unimpl: &unimpl,
