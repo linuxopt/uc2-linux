@@ -15,6 +15,10 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
   exit 2
 fi
 icon="$1"
+if [[ ! -f "$icon" ]]; then
+  echo "error: $icon: no such file" >&2
+  exit 1
+fi
 if ! file --brief --mime-type -- "$icon" | grep -qx 'image/png'; then
   echo "error: $icon is not a PNG image" >&2
   exit 1
