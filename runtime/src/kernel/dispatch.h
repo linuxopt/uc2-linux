@@ -95,6 +95,9 @@ UC2RT_API uint32_t kdata_va(uint32_t ord);
 // ---- Boot -----------------------------------------------------------------
 // Gives the kernel the physical allocator KDATA objects come from.
 UC2RT_API void init(mem::PhysAlloc &phys);
+// That allocator (nullptr before init): kernel objects the runtime creates
+// (NtCreateEvent, ...) also come from it.
+mem::PhysAlloc *phys_alloc();
 // Fills the kernel thunk table of `x` (already loaded into guest memory):
 // function slots get sentinel addresses, data slots the guest address of a
 // zero-filled kernel-window object whose initializer, if any, has run.

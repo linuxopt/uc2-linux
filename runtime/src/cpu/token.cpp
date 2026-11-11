@@ -138,6 +138,9 @@ uint32_t waiting() {
 }
 
 bool yield() {
+  // Only the holder can pass the token on (NtYieldExecution and
+  // KeDelayExecutionThread(0) also reach here from threads without it).
+  if (!tl_sched || !tl_sched->holds.load(std::memory_order_relaxed)) return false;
   if (waiting() == 0) return false;
   // Queue up behind the current waiters before passing the token on, so the
   // next holder already sees this thread waiting (a release-then-acquire

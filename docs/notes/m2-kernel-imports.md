@@ -28,7 +28,9 @@ and symbolic links; **7** everything else (Mm, Ex, Rtl, Hal, Av, Xc, Ob, Dbg,
 Ps objects, and the data exports other than `KeTickCount`).
 `ObReferenceObjectByHandle` is in Task 5 because it resolves handles in
 Task 5's handle table. `IoFileObjectType` (a data export) is in Task 6 with
-the file objects.
+the file objects. Task 5 also registers the `UC2_KDATA` initializers of the
+two type objects `ObReferenceObjectByHandle` compares against,
+`ExEventObjectType` and `PsThreadObjectType` (listed under Task 7 below).
 
 
 ## Task 4: threads, IRQL, time (17 imports, 368 sites)

@@ -31,6 +31,11 @@ void init(mem::PhysAlloc &phys) {
   g_phys = &phys;
 }
 
+mem::PhysAlloc *phys_alloc() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  return g_phys;
+}
+
 uint32_t kdata_va(uint32_t ord) {
   std::lock_guard<std::mutex> lk(g_mu);
   auto it = g_kdata_va.find(ord);

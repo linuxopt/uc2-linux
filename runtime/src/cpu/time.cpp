@@ -12,6 +12,7 @@
 
 #include "cpu/thread.h"
 #include "kernel/dispatch.h"
+#include "kernel/objects.h"
 
 namespace uc2rt::clock {
 namespace {
@@ -118,9 +119,16 @@ UC2_KERNEL(KeStallExecutionProcessor) {
 // KeDelayExecutionThread(KPROCESSOR_MODE WaitMode, BOOLEAN Alertable,
 // PLARGE_INTEGER Interval): negative = relative 100-ns units, positive =
 // absolute system time, 0 = yield. The token is released while sleeping.
-// APCs are not modelled, so an alertable delay never ends early.
+// An alertable UserMode delay is a wait on no objects (kernel/wait.cpp): a
+// queued user APC ends it with STATUS_USER_APC after running the APC.
 UC2_KERNEL(KeDelayExecutionThread) {
   const int64_t iv = int64_t(M64(a[2]));
+  if ((a[1] & 0xFF) && uint8_t(a[0]) == kernel::UserMode) {
+    const uint32_t st = kernel::wait(c, nullptr, 0, false, true, kernel::UserMode, &iv);
+    if (st == kernel::STATUS_USER_APC) return st;
+    if (iv == 0) token::yield();
+    return 0;
+  }
   if (iv == 0) {
     token::yield();
     return 0;

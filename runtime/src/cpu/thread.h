@@ -135,7 +135,8 @@
 // A return from that routine, or PsTerminateSystemThread, ends the thread:
 // thread_exit() siglongjmps back to the trampoline, which resets the runtime
 // state of the abandoned frames (in_runtime, FpuGuard, the host FPU), marks
-// the thread terminated (KTHREAD/ETHREAD fields and the object hook), frees
+// the thread terminated (KTHREAD/ETHREAD fields; kernel::thread_terminated
+// wakes its waiters), frees
 // the guest stack, releases the token and returns.
 #pragma once
 #include <pthread.h>
@@ -143,6 +144,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <initializer_list>
 
 #include <uc2rt/guest.h>
 #include <uc2rt/uc2fs.h>
@@ -194,6 +196,9 @@ struct ThreadParams {
   uint32_t start_context = 0;
   uint32_t system_routine = 0;   // 0: call start_routine(start_context) directly
   bool suspended = false;        // CreateSuspended
+  // A runtime thread (the DPC thread): runs this host routine, holding the
+  // token, instead of a guest start routine, and gets no handle.
+  void (*host_routine)(struct GuestThread &) = nullptr;
 };
 
 struct GuestThread {
@@ -236,15 +241,8 @@ UC2RT_API uint32_t suspend(GuestThread *t);
 UC2RT_API uint32_t resume(GuestThread *t);
 constexpr uint32_t MAX_SUSPEND_COUNT = 0x7F;
 
-// ---- Interim thread handles. Task 5's handle table takes these over by
-// installing its own hooks; until then thread handles come from a private
-// range (0xA0000004 + 4n) and NtCurrentThread() (-2) names the caller.
-struct ObjectHooks {
-  uint32_t (*create_handle)(GuestThread &t);   // handle stored in *ThreadHandle
-  GuestThread *(*resolve_handle)(uint32_t h);  // nullptr: not a thread handle
-  void (*on_terminated)(GuestThread &t);       // with the token held, before it is released
-};
-UC2RT_API void set_object_hooks(const ObjectHooks &h);
+// Thread handles live in the object manager's handle table
+// (kernel/handles.cpp); NtCurrentThread() (-2) names the caller.
 UC2RT_API GuestThread *from_handle(uint32_t h);
 constexpr uint32_t CURRENT_THREAD_HANDLE = 0xFFFFFFFEu;
 // The thread whose KTHREAD is at guest address `kthread`, or nullptr.
@@ -262,5 +260,21 @@ UC2RT_API void descriptor_table(int which, uint32_t *base, uint16_t *limit);
 // lock and no RAII resource beyond FpuGuard/HookScope, whose state the
 // trampoline resets.
 [[noreturn]] UC2RT_API void thread_exit(int32_t status);
+
+// Calls the guest stdcall function at `fn` with `args` on c's stack, from
+// runtime code holding the token and no lock (DPC routines, user APCs,
+// KeSynchronizeExecution's routine): pushes the arguments and a return
+// marker, runs the function with in_runtime = 0 and the guest FPU state
+// (inside a handler: the state FpuGuard saved, written back afterwards; on a
+// runtime thread: a fresh one from c.fcw/c.mxcsr), and checks that it
+// returned to the marker with the arguments popped (fatal 78 if not).
+// Returns EAX. An unknown `fn` is an indirect miss (exit 71).
+UC2RT_API uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t> args);
+// Return marker call_guest pushes (not code).
+constexpr uint32_t GUEST_CALL_RETURN = 0xFFFDF010u;
+
+// Sets KPCR.Irql of the context's thread (and the scheduler's mirror when it
+// is the calling thread's) and returns the old IRQL (cpu/irql.cpp).
+UC2RT_API uint8_t set_irql(GuestContext &c, uint8_t irql);
 
 }  // namespace uc2rt

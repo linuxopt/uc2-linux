@@ -104,7 +104,7 @@ unsigned g_calls = 0;
 
 }  // namespace
 
-UC2_KERNEL(KeInitializeDpc) {  // STD, 3 args (ordinal 107)
+UC2_KERNEL(KeInitializeEvent) {  // STD, 3 args (ordinal 108; not a UC2 import, so the runtime has no handler)
   g_args[0] = a[0]; g_args[1] = a[1]; g_args[2] = a[2];
   g_calls++;
   return 0x1234;
@@ -167,7 +167,7 @@ UC2_KERNEL(HalReadSMBusValue) {  // reads the guest FP state through the guard
 TEST_CASE("stdcall_pop", "[dispatch]") {
   GuestContext c = make_ctx({0xAAAA0001, 11, 22, 33});
   uint32_t esp = c.r[ESP];
-  uc2_kernel_call(&c, 107);
+  uc2_kernel_call(&c, 108);
   REQUIRE(c.r[ESP] == esp + 16);
   REQUIRE(c.eip == 0xAAAA0001);
   REQUIRE(c.r[EAX] == 0x1234);

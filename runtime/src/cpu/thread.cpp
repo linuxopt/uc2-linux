@@ -11,6 +11,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <mutex>
 
@@ -18,6 +19,7 @@
 #include "cpu/fpu_guard.h"
 #include "cpu/indirect.h"
 #include "kernel/dispatch.h"
+#include "kernel/objects.h"
 
 namespace uc2rt {
 namespace {
@@ -39,29 +41,11 @@ uint32_t round_up(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1); }
 mem::PhysAlloc *g_phys = nullptr;
 mem::VirtAlloc *g_virt = nullptr;
 
-std::mutex g_mu;  // the registries below and the interim handle space
-std::map<uint32_t, GuestThread *> g_by_handle;
+std::mutex g_mu;  // the registry below and the thread ids
 std::map<uint32_t, GuestThread *> g_by_kthread;
-uint32_t g_next_handle = 0xA0000004u;
 uint32_t g_next_id = 4;
 
 thread_local GuestThread *tl_thread = nullptr;
-
-// ---- interim handle space (Task 5 replaces it through set_object_hooks) ----
-uint32_t interim_create_handle(GuestThread &t) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  const uint32_t h = g_next_handle;
-  g_next_handle += 4;
-  g_by_handle[h] = &t;
-  return h;
-}
-GuestThread *interim_resolve_handle(uint32_t h) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  auto it = g_by_handle.find(h);
-  return it == g_by_handle.end() ? nullptr : it->second;
-}
-void interim_on_terminated(GuestThread &) {}
-thread::ObjectHooks g_hooks{interim_create_handle, interim_resolve_handle, interim_on_terminated};
 
 long futex(std::atomic<uint32_t> *w, int op, uint32_t v, const timespec *ts = nullptr) {
   return syscall(SYS_futex, reinterpret_cast<uint32_t *>(w), op, v, ts, nullptr, 0);
@@ -99,7 +83,7 @@ void finish(GuestThread *t) {
   M8(t->ethread + kthread::HasTerminated) = 1;
   M32(t->ethread + kthread::SignalState) = 1;
   M32(t->ethread + kthread::ExitStatus) = uint32_t(t->exit_status);
-  g_hooks.on_terminated(*t);
+  kernel::thread_terminated(*t);
   g_virt->release(t->stack_region);
   token::release();
   token::bind(nullptr, nullptr);
@@ -140,7 +124,8 @@ void *trampoline(void *arg) {
   token::bind(&t->sched, &t->ctx);
   token::acquire();
   if (sigsetjmp(t->exit_jmp, 1) == 0) {
-    run_guest(t);
+    if (t->params.host_routine) t->params.host_routine(*t);
+    else run_guest(t);
     t->exit_status = 0;  // the start routine returned: PsTerminateSystemThread(STATUS_SUCCESS)
   }
   finish(t);
@@ -248,7 +233,7 @@ GuestThread *create(const ThreadParams &p) {
   c.mxcsr = 0x1F80;
   t->sched.suspend_count.store(p.suspended ? 1 : 0, std::memory_order_relaxed);
 
-  t->handle = g_hooks.create_handle(*t);
+  t->handle = p.host_routine ? 0 : kernel::thread_handle_create(*t);
   {
     std::lock_guard<std::mutex> lk(g_mu);
     g_by_kthread[t->ethread] = t;
@@ -266,10 +251,10 @@ GuestThread *create(const ThreadParams &p) {
     {
       std::lock_guard<std::mutex> lk(g_mu);
       g_by_kthread.erase(t->ethread);
-      g_by_handle.erase(t->handle);
     }
+    if (t->handle) kernel::ob_close(t->handle);
     free_thread_memory(t);
-    delete t;  // Task 5's table would hold a dangling entry; creation failure is rare
+    delete t;
     return nullptr;
   }
   return t;
@@ -322,11 +307,9 @@ uint32_t resume(GuestThread *t) {
   return c;
 }
 
-void set_object_hooks(const ObjectHooks &h) { g_hooks = h; }
-
 GuestThread *from_handle(uint32_t h) {
   if (h == CURRENT_THREAD_HANDLE) return tl_thread;
-  return g_hooks.resolve_handle(h);
+  return kernel::thread_from_handle(h);
 }
 
 GuestThread *from_kthread(uint32_t kt) {
@@ -355,6 +338,44 @@ void descriptor_table(int which, uint32_t *base, uint16_t *limit) {
 }
 
 }  // namespace thread
+
+uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t> args) {
+  const uint32_t esp = c.r[ESP];
+  for (auto it = std::rbegin(args); it != std::rend(args); ++it) push(c, *it);
+  push(c, GUEST_CALL_RETURN);
+  const UC2FuncEntry *e = find_func(fn);
+  if (!e) indirect_miss(fn, __builtin_return_address(0));
+  FpuGuard *g = FpuGuard::current();
+  if (g) {
+    // Inside a handler: the guest's FP state is the one the guard saved.
+    _mm_setcsr(g->saved_mxcsr());
+    __asm__ volatile("fnclex\n\tfldenv %0" : : "m"(*reinterpret_cast<uint8_t(*)[28]>(g->x87_env())) : "memory");
+  } else {
+    __asm__ volatile("fninit" : : : "memory");
+    uc2_set_host_fcw(c.fcw);
+    uc2_set_host_mxcsr(c.mxcsr);
+  }
+  {
+    GuestScope gs;
+    e->fn(&c);
+  }
+  if (g) {
+    // The guest's FP state after the call becomes the guard's saved state
+    // (restored when the handler returns); runtime code gets its defaults back.
+    __asm__ volatile("fnstenv %0" : "=m"(*reinterpret_cast<uint8_t(*)[28]>(g->x87_env())) : : "memory");
+    g->set_saved_mxcsr(_mm_getcsr());
+  }
+  host_fpu_defaults();
+  if (c.eip != GUEST_CALL_RETURN || c.r[ESP] != esp) {
+    char buf[200];
+    std::snprintf(buf, sizeof buf,
+                  "return-address mismatch: runtime call of guest function 0x%08x returned to 0x%08x with ESP "
+                  "0x%08x, expected 0x%08x with ESP 0x%08x",
+                  fn, c.eip, c.r[ESP], GUEST_CALL_RETURN, esp);
+    fatal(78, buf);
+  }
+  return c.r[EAX];
+}
 
 void thread_exit(int32_t status) {
   GuestThread *t = tl_thread;

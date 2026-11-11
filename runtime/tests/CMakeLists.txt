@@ -42,6 +42,16 @@ set_source_files_properties(thread_guest.c PROPERTIES
 uc2_warnings(test_threads)
 add_test(NAME test_threads COMMAND test_threads)
 
+# Dispatcher objects, waits, DPCs, handles and critical sections (Task 5);
+# sync_guest.c is lifted-style guest code like thread_guest.c.
+add_executable(test_sync test_sync.cpp sync_guest.c ${UC2RT_SOURCES_ABS})
+target_include_directories(test_sync PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_sync PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+set_source_files_properties(sync_guest.c PROPERTIES
+    COMPILE_OPTIONS "-std=c11;-fno-strict-aliasing;-fwrapv;-ffp-model=strict;-mno-red-zone")
+uc2_warnings(test_sync)
+add_test(NAME test_sync COMMAND test_sync)
+
 # uc2-run --info against a two-function stand-in for the generated game.
 add_library(fake_game SHARED fake_game.c)
 target_link_libraries(fake_game PRIVATE uc2rt)

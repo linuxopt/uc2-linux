@@ -65,7 +65,8 @@ void bind(SchedState *s, GuestContext *ctx);
 UC2RT_API void acquire();
 UC2RT_API void release();
 // Passes the token to the next waiting thread and waits for it to come back.
-// False (and no handoff) when no other thread is waiting.
+// False (and no handoff) when no other thread is waiting, or when the caller
+// is not a guest thread holding the token.
 UC2RT_API bool yield();
 // Number of threads waiting for the token (not counting the holder).
 UC2RT_API uint32_t waiting();
