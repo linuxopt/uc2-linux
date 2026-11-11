@@ -149,6 +149,7 @@ fn lift(
                 flags_live_out: false,
                 hle: None,
                 trace: false,
+                hook: None,
             })
             .trace = true;
     }

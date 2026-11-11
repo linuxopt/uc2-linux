@@ -31,8 +31,11 @@ pub enum Terminator {
         taken: u32,
         not_taken: u32,
     },
-    /// `jmp [reg*4 + table]`; `targets` is the whole table in index order
-    /// (duplicates kept). A bound check's default is the preceding `ja` edge.
+    /// `jmp [reg*4 + disp]`; `targets` is the whole table in index order
+    /// (duplicates kept), starting at address `table`: `disp` itself, or
+    /// below it when the table is also indexed negatively (the first case is
+    /// then `(table - disp) / 4 < 0`). A bound check's default is the
+    /// preceding `ja` edge.
     Switch {
         table: u32,
         targets: Vec<u32>,

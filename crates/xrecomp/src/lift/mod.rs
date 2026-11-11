@@ -105,11 +105,18 @@ pub fn lift_function(p: &Program, f: &Function, cx: &LiftCtx) -> Result<String, 
     }
     let live_out = flags_live_out(cx.profile, f.start);
     let body = emit_function(f, &name, live_out, Some(p), cx)?;
+    // Entry calls into the runtime (a hook, then the trace log), then the
+    // function as usual.
+    let head = format!("void {name}(GuestContext *ctx) {{\n");
+    let mut prologue = String::new();
+    if let Some(h) = info.and_then(|i| i.hook.as_deref()) {
+        prologue += &format!("  uc2_hle(ctx, 0x{:08x}u, \"{h}\");\n", f.start);
+    }
     if info.is_some_and(|i| i.trace) {
-        // Log the entry, then run the function as usual.
-        let head = format!("void {name}(GuestContext *ctx) {{\n");
-        let traced = format!("{head}  uc2_hle(ctx, 0x{:08x}u, \"@trace\");\n", f.start);
-        return Ok(body.replacen(&head, &traced, 1));
+        prologue += &format!("  uc2_hle(ctx, 0x{:08x}u, \"@trace\");\n", f.start);
+    }
+    if !prologue.is_empty() {
+        return Ok(body.replacen(&head, &format!("{head}{prologue}"), 1));
     }
     Ok(body)
 }

@@ -240,15 +240,20 @@ pub(super) fn terminator(
                 None => unsupported(out, b, cx),
             }
         }
-        Terminator::Switch { targets: tab, .. } => {
+        Terminator::Switch { table, targets: tab } => {
             let jmp = last.filter(|i| i.code() == Code::Jmp_rm32 && i.memory_index_scale() == 4);
             let Some(index) = jmp.and_then(|i| reg_read(i.memory_index())) else {
                 unsupported(out, b, cx);
                 return Ok(());
             };
+            // The case of targets[0]: 0, or negative for a table that starts
+            // below the displacement.
+            let disp = jmp.map_or(*table, |i| i.memory_displacement32());
+            let first = (table.wrapping_sub(disp) as i32) / 4;
             let _ = writeln!(out, "  switch ({index}) {{");
             for (k, &t) in tab.iter().enumerate() {
-                let _ = writeln!(out, "  case {k}: goto {};", label(t)?);
+                let case = first.wrapping_add(k as i32) as u32;
+                let _ = writeln!(out, "  case {case}u: goto {};", label(t)?);
             }
             let _ = writeln!(
                 out,

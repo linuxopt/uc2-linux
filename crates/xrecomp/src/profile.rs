@@ -12,6 +12,9 @@ pub struct FuncInfo {
     /// Log every entry (with its register and stack arguments) through the
     /// runtime's `@trace` handler, then run the function as usual.
     pub trace: bool,
+    /// Calls the runtime handler of this name on entry (it observes or
+    /// adjusts state and returns), then runs the function as usual.
+    pub hook: Option<String>,
 }
 
 /// A known benign hit of a whole-program check ([`crate::checks`]).
@@ -61,6 +64,8 @@ struct RawFunc {
     hle: Option<String>,
     #[serde(default)]
     trace: bool,
+    #[serde(default)]
+    hook: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,10 +100,20 @@ impl Profile {
         let mut hle_names = std::collections::BTreeSet::new();
         for (k, f) in raw.functions {
             let addr = parse_addr(&k).ok_or_else(|| perr(format!("bad function address '{k}'")))?;
+            let ident = |h: &str| {
+                h.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            };
+            if let Some(h) = &f.hook {
+                if !ident(h) {
+                    return Err(perr(format!("hook name '{h}' of {addr:#x} is not an identifier")));
+                }
+                if f.hle.is_some() {
+                    return Err(perr(format!("{addr:#x} has both hle and hook")));
+                }
+            }
             if let Some(h) = &f.hle {
-                let ok = h.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if !ok {
+                if !ident(h) {
                     return Err(perr(format!("hle name '{h}' of {addr:#x} is not an identifier")));
                 }
                 if !hle_names.insert(h.clone()) {
@@ -115,6 +130,7 @@ impl Profile {
                     flags_live_out: f.flags_live_out,
                     hle: f.hle,
                     trace: f.trace,
+                    hook: f.hook,
                 },
             );
         }
@@ -207,6 +223,7 @@ flags_live_out = true
                 flags_live_out: true,
                 hle: None,
                 trace: false,
+                hook: None,
             }
         );
     }

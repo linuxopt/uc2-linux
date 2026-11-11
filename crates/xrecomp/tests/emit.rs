@@ -56,6 +56,7 @@ fn profile_with(addr: u32, name: &str) -> Profile {
                 flags_live_out: false,
                 hle: None,
                 trace: false,
+                hook: None,
             },
         )]),
     }

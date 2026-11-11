@@ -19,6 +19,8 @@ use std::collections::HashMap;
 /// Largest case count accepted from a bound check, and the cap when no
 /// bound is found.
 const MAX_CASES: u32 = 1024;
+/// Entries accepted below an unbounded table's displacement.
+const MAX_BACK: u32 = 16;
 /// Unrelated instructions skipped between two parts of the pattern.
 const MAX_SKIP: u32 = 32;
 
@@ -183,23 +185,41 @@ pub(super) fn analyze(img: &dyn Image, jmp: &Instruction) -> Option<Table> {
         }
         None => cmp_ja_bound(img, &mut n, jmp.ip32(), idx),
     };
-    let targets: Vec<u32> = match count {
-        Some(n) => (0..n)
-            .map(|k| read_u32(img, table.checked_add(4 * k)?))
-            .collect::<Option<_>>()?,
-        None => (0..MAX_CASES)
-            .map_while(|k| {
-                let v = read_u32(img, table.checked_add(4 * k)?)?;
-                img.is_code(v).then_some(v)
-            })
-            .collect(),
+    let code_at = |va: Option<u32>| {
+        let v = read_u32(img, va?)?;
+        img.is_code(v).then_some(v)
+    };
+    // `start` is the address of targets[0]: the displacement, or below it
+    // for an unbounded table that is also indexed negatively.
+    let (start, targets): (u32, Vec<u32>) = match count {
+        Some(n) => (
+            table,
+            (0..n)
+                .map(|k| read_u32(img, table.checked_add(4 * k)?))
+                .collect::<Option<_>>()?,
+        ),
+        None => {
+            // No bound check: the code pointers around the displacement. The
+            // CRT's memcpy indexes some tables negatively (`neg ecx`, or
+            // `sub ecx,4` / `jb`), so entries below it count too.
+            let fwd: Vec<u32> = (0..MAX_CASES)
+                .map_while(|k| code_at(table.checked_add(4 * k)))
+                .collect();
+            let mut back: Vec<u32> = (1..=MAX_BACK)
+                .map_while(|k| code_at(table.checked_sub(4 * k)))
+                .collect();
+            back.reverse();
+            let start = table - 4 * back.len() as u32;
+            back.extend(fwd);
+            (start, back)
+        }
     };
     if targets.is_empty() {
         return None;
     }
-    ranges.push(table..table + 4 * targets.len() as u32);
+    ranges.push(start..start + 4 * targets.len() as u32);
     Some(Table {
-        table,
+        table: start,
         targets,
         ranges,
     })
