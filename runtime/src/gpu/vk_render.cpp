@@ -1,6 +1,7 @@
 #include <shaderc/shaderc.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -871,7 +872,26 @@ bool dump_this_frame() {
       }
     return v;
   }();
-  return std::find(frames.begin(), frames.end(), g.frame) != frames.end();
+  if (std::find(frames.begin(), frames.end(), g.frame) != frames.end()) return true;
+  // UC2_DUMP_TIMES=s,...: the first frame after each of those seconds.
+  static std::vector<double> &times = *[] {
+    auto *v = new std::vector<double>;
+    if (const char *s = std::getenv("UC2_DUMP_TIMES"))
+      for (const char *p = s; *p;) {
+        v->push_back(std::strtod(p, const_cast<char **>(&p)));
+        if (*p == ',') p++;
+        else break;
+      }
+    return v;
+  }();
+  static const auto start = std::chrono::steady_clock::now();
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  for (double &t : times)
+    if (t >= 0 && now >= t) {
+      t = -1;  // once
+      return true;
+    }
+  return false;
 }
 
 void record_readback(const Image &im) {

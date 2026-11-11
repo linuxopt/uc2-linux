@@ -146,6 +146,8 @@ void read_controllers() {
 int controller_port(int slot) { return g_set.keyboard_player1 ? slot + 1 : slot; }
 
 void add_gamepad(SDL_JoystickID id) {
+  // Scripted test runs: real controllers would add stray input.
+  if (const char *s = std::getenv("UC2_INPUT_NO_GAMEPADS"); s && *s && *s != '0') return;
   for (SDL_Gamepad *g : g_pads)
     if (g && SDL_GetGamepadID(g) == id) return;
   for (int i = 0; i < 4; i++) {

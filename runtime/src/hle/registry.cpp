@@ -1,6 +1,9 @@
 #include "hle/registry.h"
 
+#include "cpu/time.h"
+
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -22,7 +25,17 @@ constexpr uint32_t TRACE_LIMIT = 40;
 std::mutex &g_trace_mu = *new std::mutex;
 std::map<uint32_t, uint32_t> &g_trace_counts = *new std::map<uint32_t, uint32_t>;
 
+// UC2_TRACE_AFTER=secs: traced functions log only from that time on.
+bool trace_started() {
+  static const uint64_t after_ns = [] {
+    const char *v = std::getenv("UC2_TRACE_AFTER");
+    return v ? uint64_t(std::atof(v) * 1e9) : 0ull;
+  }();
+  return !after_ns || clock::mono_ns() >= after_ns;
+}
+
 void trace(const GuestContext &c, uint32_t addr) {
+  if (!trace_started()) return;
   uint32_t n;
   {
     std::lock_guard<std::mutex> lk(g_trace_mu);
@@ -39,6 +52,7 @@ void trace(const GuestContext &c, uint32_t addr) {
 
 // @traceret: the traced function's result (as many as its entries logged).
 void trace_return(const GuestContext &c, uint32_t addr) {
+  if (!trace_started()) return;
   uint32_t n;
   {
     std::lock_guard<std::mutex> lk(g_trace_mu);

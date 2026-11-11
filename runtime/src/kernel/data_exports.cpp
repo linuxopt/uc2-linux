@@ -85,6 +85,8 @@ void init_thunks(uint32_t thunk_va, const uint32_t *ords, size_t n) {
       const uint32_t va = mem::KERNEL_WINDOW + pa + off;
       g_kdata_va[ord] = va;
       off += (size + 15u) & ~15u;
+      if (const ExportInfo *e = find_export(ord))
+        log("kernel data %s at 0x%08x (%u bytes)%s", e->name, va, size, kdata_init_fn(ord) ? "" : ", zeros");
       if (KDataInit init = kdata_init_fn(ord)) pending.push_back({init, va, size});
     }
   }

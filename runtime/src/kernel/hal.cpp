@@ -93,7 +93,18 @@ void init_public_key(uint8_t *h, uint32_t, uint32_t n) {
   h[20 + 255] |= 0x80;
   h[20] |= 1;
 }
-void init_zero(uint8_t *h, uint32_t, uint32_t n) { std::memset(h, 0, n); }
+// The IDE channel: idle, its device queue (KDEVICE_QUEUE at +0x24: type,
+// size, busy, then the request list) empty. XAPI walks that list when it
+// cancels a thread's I/O, so the empty list must point at itself.
+void init_idex_channel(uint8_t *h, uint32_t va, uint32_t n) {
+  std::memset(h, 0, n);
+  h[0x24] = 0x14;  // DeviceQueueObject
+  h[0x25] = 0x0C;  // sizeof(KDEVICE_QUEUE)
+  h[0x27] = 0;     // not busy
+  const uint32_t head = va + 0x28;
+  std::memcpy(h + 0x28, &head, 4);  // Flink
+  std::memcpy(h + 0x2C, &head, 4);  // Blink
+}
 
 }  // namespace
 
@@ -110,7 +121,7 @@ UC2_KDATA(XboxSignatureKey, 0, init_sig_key);
 UC2_KDATA(XboxLANKey, 0, init_lan_key);
 UC2_KDATA(XboxAlternateSignatureKeys, 0, init_alt_keys);
 UC2_KDATA(XePublicKeyData, 0, init_public_key);
-UC2_KDATA(IdexChannelObject, 0, init_zero);
+UC2_KDATA(IdexChannelObject, 0, init_idex_channel);
 
 // ---- HAL -----------------------------------------------------------------------
 

@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include "kernel/dispatch.h"
 #include "cpu/indirect.h"
+#include "cpu/time.h"
 #include "cpu/token.h"
 
 #include <atomic>
@@ -136,11 +137,16 @@ void call(GuestContext &c, uint32_t ord) {
   c.r[ESP] = esp + pop;
   c.eip = ret;
   // UC2_TRACE_KERNEL=1: every kernel call with its first arguments and result.
+  // UC2_TRACE_KERNEL_AFTER=secs: the same, from that many seconds in.
   static const bool trace = [] {
     const char *v = std::getenv("UC2_TRACE_KERNEL");
-    return v && *v && *v != '0';
+    return (v && *v && *v != '0') || std::getenv("UC2_TRACE_KERNEL_AFTER");
   }();
-  if (trace) {
+  static const uint64_t trace_after_ns = [] {
+    const char *v = std::getenv("UC2_TRACE_KERNEL_AFTER");
+    return v ? uint64_t(std::atof(v) * 1e9) : 0ull;
+  }();
+  if (trace && (!trace_after_ns || clock::mono_ns() >= trace_after_ns)) {
     const uint32_t n = e->nargs < 4 ? e->nargs : 4;
     char argbuf[64] = "";
     for (uint32_t i = 0, o = 0; i < n; i++)

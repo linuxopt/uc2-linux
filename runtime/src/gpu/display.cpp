@@ -281,6 +281,7 @@ void run_events(bool (*done)()) {
 }
 
 void set_game_size(uint32_t width, uint32_t height) {
+  if (width == g_game_w && height == g_game_h) return;
   g_game_w = width;
   g_game_h = height;
   log("display: the game renders at %ux%u", width, height);
