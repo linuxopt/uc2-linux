@@ -1,9 +1,7 @@
-// The CPU token and preemption (see token.h and thread.h).
+// The CPU token and safepoint preemption (see token.h and thread.h).
 //
-// Everything reachable from on_tick() is async-signal-safe: atomics, raw
-// futex syscalls, timer_settime and clock_gettime. Keep it that way: no
-// locks, no allocation, no logging, no thread-local with a dynamic TLS model
-// (tl_sched is initial-exec).
+// on_tick() is the only code that runs in signal context, and it is a
+// single store. Everything else runs in ordinary thread context.
 #include "cpu/token.h"
 
 #include <linux/futex.h>
@@ -13,8 +11,8 @@
 #include <cerrno>
 #include <climits>
 #include <cstring>
-#include <string>
 #include <mutex>
+#include <string>
 
 namespace uc2rt::token {
 namespace {
@@ -24,7 +22,9 @@ std::atomic<uint32_t> g_serving{0};  // ticket that holds the token (futex word)
 std::atomic<uint32_t> g_quantum_us{2000};
 Stats g_stats;
 
-__attribute__((tls_model("initial-exec"))) thread_local SchedState *tl_sched = nullptr;
+thread_local SchedState *tl_sched = nullptr;
+// Read by the signal handler: initial-exec, so no __tls_get_addr.
+__attribute__((tls_model("initial-exec"))) thread_local GuestContext *tl_ctx = nullptr;
 
 long futex(std::atomic<uint32_t> *word, int op, uint32_t val) {
   return syscall(SYS_futex, reinterpret_cast<uint32_t *>(word), op, val, nullptr, nullptr, 0);
@@ -76,37 +76,21 @@ void on_acquired(SchedState *s) {
   }
   s->pending_yield.store(0, std::memory_order_relaxed);
   s->acquired_ns.store(now_ns(), std::memory_order_relaxed);
-  std::atomic_signal_fence(std::memory_order_seq_cst);
+  if (tl_ctx) tl_ctx->preempt = 0;  // a tick from before the wait is stale
   s->holds.store(1, std::memory_order_relaxed);
-  std::atomic_signal_fence(std::memory_order_seq_cst);
   arm(s, true);
 }
 
+// SIGRTMIN+1: request a safepoint. Nothing else.
 void on_tick(int, siginfo_t *, void *) {
-  const int saved_errno = errno;
-  SchedState *s = tl_sched;
-  if (s && s->holds.load(std::memory_order_relaxed)) {
-    // A tick queued while the handler itself waited for the token arrives
-    // right after it got the token back: not a full quantum, ignore it.
-    const int64_t min_slice = int64_t(g_quantum_us.load(std::memory_order_relaxed)) * 500;
-    if (now_ns() - s->acquired_ns.load(std::memory_order_relaxed) >= min_slice && waiting() > 0) {
-      if (!s->in_runtime.load(std::memory_order_relaxed) && preemptible(s)) {
-        g_stats.handler_yields.fetch_add(1, std::memory_order_relaxed);
-        yield();
-      } else {
-        g_stats.deferred.fetch_add(1, std::memory_order_relaxed);
-        s->pending_yield.store(1, std::memory_order_relaxed);
-      }
-    }
-  }
-  errno = saved_errno;
+  if (GuestContext *c = tl_ctx) c->preempt = 1;
 }
 
 }  // namespace
 
 SchedState *self() { return tl_sched; }
 
-void bind(SchedState *s) {
+void bind(SchedState *s, GuestContext *ctx) {
   if (s) {
     install_handler();
     sigevent sev{};
@@ -117,9 +101,11 @@ void bind(SchedState *s) {
       fatal(74, std::string("timer_create for a guest thread failed: ") + std::strerror(errno));
     s->has_timer = true;
     tl_sched = s;
+    tl_ctx = ctx;
   } else if (tl_sched) {
     if (tl_sched->has_timer) timer_delete(tl_sched->timer);
     tl_sched->has_timer = false;
+    tl_ctx = nullptr;
     tl_sched = nullptr;
   }
 }
@@ -135,7 +121,6 @@ void acquire() {
 void release() {
   if (SchedState *s = tl_sched) {
     s->holds.store(0, std::memory_order_relaxed);
-    std::atomic_signal_fence(std::memory_order_seq_cst);
     arm(s, false);
   }
   raw_release();
@@ -143,7 +128,7 @@ void release() {
 
 uint32_t waiting() {
   const uint32_t n = g_next.load(std::memory_order_seq_cst), s = g_serving.load(std::memory_order_seq_cst);
-  return n - s > 0 ? n - s - 1 : 0;  // the holder has ticket `serving`
+  return n != s ? n - s - 1 : 0;  // the holder has ticket `serving`
 }
 
 bool yield() {
@@ -154,26 +139,32 @@ bool yield() {
 }
 
 void leave_runtime(SchedState *s) {
-  for (;;) {
-    if (s->pending_yield.load(std::memory_order_relaxed) && preemptible(s)) {
-      s->pending_yield.store(0, std::memory_order_relaxed);
-      if (yield()) g_stats.deferred_yields.fetch_add(1, std::memory_order_relaxed);
-      continue;
-    }
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    s->in_runtime.store(0, std::memory_order_relaxed);
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    // A tick between the check and the clear set pending_yield; take it here.
-    if (!(s->pending_yield.load(std::memory_order_relaxed) && preemptible(s))) return;
-    s->in_runtime.store(1, std::memory_order_relaxed);
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-  }
-}
-
-void poll(SchedState *s) {
-  if (s && s->pending_yield.load(std::memory_order_relaxed) && preemptible(s)) {
+  if (s->pending_yield.load(std::memory_order_relaxed) && preemptible(s)) {
     s->pending_yield.store(0, std::memory_order_relaxed);
     if (yield()) g_stats.deferred_yields.fetch_add(1, std::memory_order_relaxed);
+  }
+  s->in_runtime.store(0, std::memory_order_relaxed);
+}
+
+void safepoint(GuestContext *c) {
+  c->preempt = 0;
+  SchedState *s = tl_sched;
+  if (!s || !s->holds.load(std::memory_order_relaxed)) return;
+  if (s->pending_yield.load(std::memory_order_relaxed) && preemptible(s)) {
+    s->pending_yield.store(0, std::memory_order_relaxed);
+    if (yield()) g_stats.deferred_yields.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  // A tick queued just before the thread got the token back is not a full
+  // quantum of running: ignore it.
+  const int64_t min_slice = int64_t(g_quantum_us.load(std::memory_order_relaxed)) * 500;
+  if (now_ns() - s->acquired_ns.load(std::memory_order_relaxed) < min_slice || waiting() == 0) return;
+  if (preemptible(s)) {
+    g_stats.safepoint_yields.fetch_add(1, std::memory_order_relaxed);
+    yield();
+  } else {
+    g_stats.deferred.fetch_add(1, std::memory_order_relaxed);
+    s->pending_yield.store(1, std::memory_order_relaxed);
   }
 }
 

@@ -92,7 +92,6 @@ void fill_tls(const GuestThread &t, const Uc2XbeTls &tls) {
 void finish(GuestThread *t) {
   token::SchedState &s = t->sched;
   s.in_runtime.store(1, std::memory_order_relaxed);
-  std::atomic_signal_fence(std::memory_order_seq_cst);
   s.pending_yield.store(0, std::memory_order_relaxed);
   FpuGuard::reset_thread();
   host_fpu_defaults();
@@ -103,7 +102,7 @@ void finish(GuestThread *t) {
   g_hooks.on_terminated(*t);
   g_virt->release(t->stack_region);
   token::release();
-  token::bind(nullptr);
+  token::bind(nullptr, nullptr);
   tl_thread = nullptr;
   t->terminated.store(1, std::memory_order_seq_cst);
   futex(&t->terminated, FUTEX_WAKE_PRIVATE, INT_MAX);
@@ -138,7 +137,7 @@ void run_guest(GuestThread *t) {
 void *trampoline(void *arg) {
   GuestThread *t = static_cast<GuestThread *>(arg);
   tl_thread = t;
-  token::bind(&t->sched);
+  token::bind(&t->sched, &t->ctx);
   token::acquire();
   if (sigsetjmp(t->exit_jmp, 1) == 0) {
     run_guest(t);

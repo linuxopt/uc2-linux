@@ -50,7 +50,7 @@ const UC2FuncEntry kTable[] = {
     {A_HOOKS_PENDING, tg_hooks_pending}, {A_NOP, tg_nop},
     {A_TERMINATE_DEEP, tg_terminate_deep}, {A_SET_FLAG, tg_set_flag},
     {A_KPCR_PROBE, tg_kpcr_probe},       {A_SYSTEM_ROUTINE, tg_system_routine},
-    {A_DELAY_ARG, tg_delay_arg},
+    {A_DELAY_ARG, tg_delay_arg},         {A_RMW_WORKER, tg_rmw_worker},
 };
 
 uint32_t g_scratch = 0;  // 64 KiB of kernel-window scratch: host-call stack, slots, buffers
@@ -259,7 +259,8 @@ TEST_CASE("delays_overlap", "[threads]") {
 TEST_CASE("irql_blocks_preemption", "[threads]") {
   reset(2000);
   tg_spin_ticks = uint32_t(clock::TSC_HZ / 20);  // 50 ms
-  const uint64_t deferred0 = token::stats().deferred.load();
+  const uint64_t deferred0 = token::stats().deferred.load(),
+                 deferred_yields0 = token::stats().deferred_yields.load();
   Spawned b = spawn(A_COUNTER_SPIN, 0);
   Spawned a = spawn(A_IRQL_HOLDER, 0);
   REQUIRE(join(a));
@@ -270,7 +271,8 @@ TEST_CASE("irql_blocks_preemption", "[threads]") {
   REQUIRE(M32(tg_base + D_C0) == M32(tg_base + D_C1));  // B made no progress at DISPATCH_LEVEL
   REQUIRE(M32(tg_base + D_IRQL_AFTER) == 0);
   REQUIRE(M32(tg_base + D_B_AFTER) == 1);  // and ran after KfLowerIrql
-  REQUIRE(token::stats().deferred.load() > deferred0);
+  REQUIRE(token::stats().deferred.load() > deferred0);  // safepoints at DISPATCH_LEVEL left it pending
+  REQUIRE(token::stats().deferred_yields.load() > deferred_yields0);  // and KfLowerIrql's exit took it
 }
 
 TEST_CASE("cli_blocks_preemption", "[threads]") {
@@ -290,21 +292,33 @@ TEST_CASE("cli_blocks_preemption", "[threads]") {
 TEST_CASE("runtime_preemption_stress", "[threads]") {
   Watchdog wd(20, "runtime_preemption_stress");
   reset(50);
-  const uint64_t hy0 = token::stats().handler_yields.load(), dy0 = token::stats().deferred_yields.load(),
-                 df0 = token::stats().deferred.load();
+  const uint64_t sy0 = token::stats().safepoint_yields.load();
   const auto t0 = std::chrono::steady_clock::now();
   std::vector<Spawned> ts;
   for (int i = 0; i < 8; i++) ts.push_back(spawn(A_STRESS_WORKER, 0));
   for (auto &s : ts) REQUIRE(join(s, 20));
   REQUIRE(M32(tg_base + D_DONE) == 8);
-  std::printf("runtime_preemption_stress: %.3f s, %llu yields in the handler, %llu ticks deferred, %llu deferred yields\n",
-              since(t0), (unsigned long long)(token::stats().handler_yields.load() - hy0),
-              (unsigned long long)(token::stats().deferred.load() - df0),
-              (unsigned long long)(token::stats().deferred_yields.load() - dy0));
-  // Both paths ran: yields in the handler (guest code) and deferred ones
-  // honoured at a hook exit (the tick arrived inside the handler's malloc work).
-  REQUIRE(token::stats().handler_yields.load() > hy0);
-  REQUIRE(token::stats().deferred_yields.load() > dy0);
+  const uint64_t sy = token::stats().safepoint_yields.load() - sy0;
+  std::printf("runtime_preemption_stress: %.3f s, %llu safepoint yields\n", since(t0), (unsigned long long)sy);
+  // Ticks landed in guest code and in the handler's malloc/log work alike;
+  // either way the switch happened at a guest safepoint.
+  REQUIRE(sy > 0);
+}
+
+TEST_CASE("rmw_not_split", "[threads]") {
+  // Four threads, 100000 non-atomic increments each (one guest instruction
+  // apiece), 50 us quantum: preemption only at safepoints never splits one.
+  Watchdog wd(20, "rmw_not_split");
+  reset(50);
+  const uint64_t sy0 = token::stats().safepoint_yields.load();
+  std::vector<Spawned> ts;
+  for (int i = 0; i < 4; i++) ts.push_back(spawn(A_RMW_WORKER, 0));
+  for (auto &s : ts) REQUIRE(join(s, 20));
+  REQUIRE(M32(tg_base + D_DONE) == 4);
+  const uint64_t sy = token::stats().safepoint_yields.load() - sy0;
+  std::printf("rmw_not_split: count %u, %llu safepoint yields\n", M32(tg_base + D_COUNT), (unsigned long long)sy);
+  REQUIRE(sy > 10);  // the threads really were interleaved
+  REQUIRE(M32(tg_base + D_COUNT) == 400000);
 }
 
 TEST_CASE("hooks_honour_pending_yield", "[threads]") {
@@ -556,7 +570,7 @@ TEST_CASE("unknown_port", "[cpu]") {
   REQUIRE(r.exited_with(77));
   REQUIRE(r.err.find("port 0x1234") != std::string::npos);
   REQUIRE(r.err.find("size 4") != std::string::npos);
-  REQUIRE(r.err.find("in f_00011100") != std::string::npos);  // the function containing 0x11234
+  REQUIRE(r.err.find("in f_00011110") != std::string::npos);  // the function containing 0x11234
   Child o = run_child([&] { uc2_port_out(&c, 0x00011234u, 0x80C0, 1); });
   REQUIRE(o.exited_with(77));
   REQUIRE(o.err.find("port 0x80c0") != std::string::npos);

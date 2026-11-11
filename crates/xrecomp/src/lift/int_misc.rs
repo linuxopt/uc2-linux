@@ -259,7 +259,10 @@ pub(super) fn popfd(i: &Instruction) -> Option<String> {
         "uc2_eflags_set(ctx, (v & {m:#x}u) | (uc2_eflags_get(ctx) & ~{m:#x}u));",
         m = POPFD_BITS
     ));
-    c.line(&format!("uc2_set_if(ctx, 0x{:08x}u, (v >> 9) & 1u);", i.ip32()));
+    c.line(&format!(
+        "uc2_set_if(ctx, 0x{:08x}u, (v >> 9) & 1u);",
+        i.ip32()
+    ));
     c.close();
     c.done()
 }

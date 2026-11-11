@@ -56,14 +56,17 @@ foreach(variant badabi noabi)
 endforeach()
 target_compile_definitions(fake_game_badabi PRIVATE FAKE_ABI=99)
 target_compile_definitions(fake_game_noabi PRIVATE FAKE_NO_ABI_SYMBOL)
+# The runtime's ABI version, read from guest.h so a bump needs no edit here.
+file(STRINGS ${CMAKE_SOURCE_DIR}/include/uc2rt/guest.h UC2_ABI_LINE REGEX "^#define UC2RT_ABI_VERSION ")
+string(REGEX REPLACE "^#define UC2RT_ABI_VERSION ([0-9]+).*" "\\1" UC2_ABI "${UC2_ABI_LINE}")
 add_test(NAME uc2_run_rejects_wrong_abi
-         COMMAND sh -c "out=$($<TARGET_FILE:uc2-run> --game $<TARGET_FILE:fake_game_badabi> --info 2>&1); rc=$?; echo \"$out\"; [ $rc -eq 2 ] && echo \"$out\" | grep -q 'game library ABI 99 does not match runtime ABI 2; rebuild with scripts/build-game.sh'")
+         COMMAND sh -c "out=$($<TARGET_FILE:uc2-run> --game $<TARGET_FILE:fake_game_badabi> --info 2>&1); rc=$?; echo \"$out\"; [ $rc -eq 2 ] && echo \"$out\" | grep -q 'game library ABI 99 does not match runtime ABI ${UC2_ABI}; rebuild with scripts/build-game.sh'")
 add_test(NAME uc2_run_rejects_missing_abi_symbol
          COMMAND sh -c "out=$($<TARGET_FILE:uc2-run> --game $<TARGET_FILE:fake_game_noabi> --info 2>&1); rc=$?; echo \"$out\"; [ $rc -eq 2 ] && echo \"$out\" | grep -q 'has no ABI version symbol'")
 
 add_test(NAME uc2_run_info COMMAND uc2-run --game $<TARGET_FILE:fake_game> --info)
 set_tests_properties(uc2_run_info PROPERTIES
-    PASS_REGULAR_EXPRESSION "^functions=2 abi=2\n")
+    PASS_REGULAR_EXPRESSION "^functions=2 abi=${UC2_ABI}\n")
 add_test(NAME uc2_run_not_implemented COMMAND uc2-run --game $<TARGET_FILE:fake_game>)
 set_tests_properties(uc2_run_not_implemented PROPERTIES
     PASS_REGULAR_EXPRESSION "not implemented yet \\(Task 9\\)")

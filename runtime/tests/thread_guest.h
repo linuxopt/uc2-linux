@@ -1,7 +1,8 @@
 /* Hand-written "lifted" guest functions for test_threads (thread_guest.c):
  * `void f(GuestContext *)`, compiled as C with the generated code's flags,
  * written the way xrecomp emits code (guest memory through M32, flags stored
- * in ctx, loops as gotos). Their data lives at tg_base + D_* in guest memory. */
+ * in ctx, loops as gotos, the safepoint poll at every function entry and
+ * loop header). Their data lives at tg_base + D_* in guest memory. */
 #ifndef UC2RT_THREAD_GUEST_H
 #define UC2RT_THREAD_GUEST_H
 #include <uc2rt/guest.h>
@@ -42,6 +43,7 @@ void tg_set_flag(GuestContext *ctx);
 void tg_kpcr_probe(GuestContext *ctx);
 void tg_system_routine(GuestContext *ctx);
 void tg_delay_arg(GuestContext *ctx);
+void tg_rmw_worker(GuestContext *ctx);
 
 /* Guest addresses of the functions above (the test's function table). */
 enum {
@@ -49,7 +51,7 @@ enum {
   A_IRQL_HOLDER = 0x11040, A_CLI_HOLDER = 0x11050, A_STRESS_WORKER = 0x11060, A_TLS_READER = 0x11070,
   A_TLS_KERNEL = 0x11080, A_YIELD_COUNTER = 0x11090, A_HOOKS_PENDING = 0x110A0, A_NOP = 0x110B0,
   A_TERMINATE_DEEP = 0x110C0, A_SET_FLAG = 0x110D0, A_KPCR_PROBE = 0x110E0, A_SYSTEM_ROUTINE = 0x110F0,
-  A_DELAY_ARG = 0x11100
+  A_DELAY_ARG = 0x11100, A_RMW_WORKER = 0x11110
 };
 
 /* Hook bits of tg_hooks_pending (D_HOOKMASK): set when the other thread ran

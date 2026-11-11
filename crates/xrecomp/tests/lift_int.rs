@@ -49,7 +49,9 @@ fn shift_by_immediate_is_unconditional_and_zero_count_is_empty() {
     assert!(lift(|a| a.sar(eax, 1)).contains("ctx->of = 0;"));
     // A masked count of 0 is a no-op.
     for c in [lift(|a| a.shl(eax, 32)), lift(|a| a.shld(eax, edx, 0))] {
-        assert!(!c.contains("ctx->"), "{c}");
+        // (The entry safepoint poll reads ctx->preempt.)
+        let body = c.replace(xrecomp::lift::SAFEPOINT, "");
+        assert!(!body.contains("ctx->"), "{c}");
     }
 }
 

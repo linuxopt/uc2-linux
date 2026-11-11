@@ -1,5 +1,5 @@
 /* M1 stub runtime: makes generated code link. Everything aborts except cpuid/rdtsc
- * and uc2_set_if. */
+ * and uc2_set_if/uc2_safepoint. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +49,10 @@ void uc2_hle(GuestContext *c, uint32_t addr, const char *name) {
  * native reference does. The M2 runtime keeps IF (cpu/token.h). */
 void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on) {
   (void)c; (void)addr; (void)on;
+}
+/* Safepoint: nothing preempts under the stub (ctx->preempt stays 0). */
+void uc2_safepoint(GuestContext *c) {
+  c->preempt = 0;
 }
 
 /* Pentium III: max leaf 2, "GenuineIntel", leaf 1 EAX=0x68A EDX=0x0383F9FF. */

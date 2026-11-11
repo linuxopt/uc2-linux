@@ -105,12 +105,11 @@ UC2_KERNEL(NtSetSystemTime) {
 
 // KeStallExecutionProcessor(ULONG MicroSeconds): busy-waits with the token
 // held, as the CPU does; a tick during the stall still preempts the thread
-// when it is preemptible (the stall is a safe point).
+// when it is preemptible (the stall loop is a safepoint, like a guest loop).
 UC2_KERNEL(KeStallExecutionProcessor) {
   const uint64_t end = clock::mono_ns() + uint64_t(a[0]) * 1000u;
-  token::SchedState *s = token::self();
   while (clock::mono_ns() < end) {
-    token::poll(s);
+    if (c.preempt) token::safepoint(&c);
     __builtin_ia32_pause();
   }
   return 0;

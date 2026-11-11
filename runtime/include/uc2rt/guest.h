@@ -8,7 +8,7 @@
  * writes the version its output was generated for into report.json
  * (`abi_version`, from the Rust constant xrecomp::UC2RT_ABI_VERSION, which
  * a test keeps equal to this). */
-#define UC2RT_ABI_VERSION 2
+#define UC2RT_ABI_VERSION 3
 
 #include <stdint.h>
 #include <string.h>
@@ -42,6 +42,13 @@ typedef struct GuestContext {
   uint64_t mm[8];                /* reserved, unused (MMX aliases st[], R39) */
   uint32_t fs_base;
   uint32_t eip;                  /* last popped return address / fault address */
+  /* Preemption request (ABI 3, R11b): the runtime's timer signal sets it to
+   * 1; lifted code polls it at every function entry and loop header
+   * (`if (__builtin_expect(ctx->preempt, 0)) uc2_safepoint(ctx);`), so a
+   * thread switch happens only between guest instructions. volatile: the
+   * store comes from a signal handler, so no poll may be hoisted or
+   * unswitched out of a loop. */
+  volatile uint32_t preempt;
 } GuestContext;
 
 /* ---- Guest memory ------------------------------------------------------- */
@@ -629,6 +636,9 @@ void uc2_hle(GuestContext *c, uint32_t addr, const char *name);
 /* The lifted `popfd` at addr set the interrupt flag to `on` (0 or 1). cli and
  * sti arrive through uc2_privileged. (ABI 2) */
 void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on);
+/* A preemption safepoint: ctx->preempt was set. The runtime clears it and
+ * may switch to another guest thread before returning. (ABI 3) */
+void uc2_safepoint(GuestContext *c);
 
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;

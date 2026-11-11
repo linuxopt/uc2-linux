@@ -40,7 +40,7 @@ mod string;
 mod system;
 mod x87;
 
-use crate::discover::{Block, Function, Program, discover_snippet};
+use crate::discover::{Block, Function, Program, Terminator, discover_snippet};
 use crate::liveness::{self, Flags};
 use crate::profile::Profile;
 use iced_x86::{FlowControl, Instruction, Mnemonic};
@@ -150,15 +150,48 @@ fn emit_function(
         bodies.push(s);
     }
 
+    let heads = loop_heads(f);
     let mut out = format!("void {name}(GuestContext *ctx) {{\n  (void)ctx;\n");
     for (b, body) in order.iter().zip(&bodies) {
         if targets.contains(&b.start) {
             let _ = writeln!(out, "L_{:08x}:;", b.start);
         }
+        if b.start == f.start || heads.contains(&b.start) {
+            out.push_str(SAFEPOINT);
+        }
         out.push_str(body);
     }
     out.push_str("}\n");
     Ok(out)
+}
+
+/// The preemption poll (R11b), emitted before the first instruction of the
+/// function entry and of every loop header (after its label, if any). The
+/// runtime's timer sets `ctx->preempt`; `uc2_safepoint` may switch guest
+/// threads, so switches happen only between guest instructions, and every
+/// loop, even one without calls, reaches a poll each iteration.
+pub const SAFEPOINT: &str = "  if (__builtin_expect(ctx->preempt, 0)) uc2_safepoint(ctx);\n";
+
+/// Loop headers of `f`: blocks that a branch at or after their own address
+/// jumps to (a backward edge or a self-loop). Branch source is the block's
+/// last instruction; fall-through edges are forward by construction.
+pub fn loop_heads(f: &Function) -> BTreeSet<u32> {
+    let mut heads = BTreeSet::new();
+    for b in f.blocks.values() {
+        let src = b.insts.last().map_or(b.start, |i| i.ip32());
+        let succ: Vec<u32> = match &b.term {
+            Terminator::Fallthrough(t) | Terminator::Jump(t) => vec![*t],
+            Terminator::Branch { taken, not_taken } => vec![*taken, *not_taken],
+            Terminator::Switch { targets, .. } => targets.clone(),
+            _ => Vec::new(),
+        };
+        for t in succ {
+            if t <= src && f.blocks.contains_key(&t) {
+                heads.insert(t);
+            }
+        }
+    }
+    heads
 }
 
 /// Control transfers lowered by the block terminator, not as instructions.

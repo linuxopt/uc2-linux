@@ -11,14 +11,24 @@
 // So:
 // - A timer preempts the token holder every quantum (default 2 ms), as the
 //   Xbox clock interrupt does, so a thread spinning on memory with no kernel
-//   calls still lets the others run.
+//   calls still lets the others run. Preemption is by safepoint (R11b): the
+//   timer only sets ctx->preempt, and the poll the lifter emits at every
+//   function entry and loop header calls uc2_safepoint, which switches
+//   threads. A switch therefore falls between guest instructions, never
+//   inside the host code of one: a guest read-modify-write without `lock`
+//   (inc [m]) is as atomic against other guest threads as on the P3, where
+//   no interrupt can split it. Straight-line code with no call and no loop
+//   runs to its end before a switch (bounded by function size).
 // - IRQL >= DISPATCH_LEVEL and IF = 0 suppress that preemption, as on the
-//   Xbox (the scheduler runs at DISPATCH_LEVEL; cli masks the clock).
-// - Runtime code is never preempted by the timer: a tick inside a hook only
-//   sets pending_yield, honoured when the hook returns to guest code. A
-//   thread can then never be descheduled while it holds malloc's lock or a
-//   runtime mutex with the token (the holder of the token runs alone, so a
-//   waiter for that lock would never get to run).
+//   Xbox (the scheduler runs at DISPATCH_LEVEL; cli masks the clock): the
+//   safepoint leaves pending_yield, which KfLowerIrql, sti and popfd honour
+//   at their hook exits.
+// - Runtime code is never preempted: a tick inside a hook only leaves
+//   ctx->preempt set for the next guest safepoint. A thread can then never
+//   be descheduled while it holds malloc's lock or a runtime mutex with the
+//   token (the holder of the token runs alone, so a waiter for that lock
+//   would never get to run). Runtime code that calls back into guest code
+//   must hold no lock across the call, since the guest code has safepoints.
 // - Blocking runtime calls (delays, waits, I/O) release the token and take
 //   it back afterwards (blocking_region).
 // - Memory: passing the token is a full barrier (seq_cst atomics plus a
@@ -26,17 +36,12 @@
 //   holds the token. Every guest store before a handoff is therefore visible
 //   to the next holder, and the threads' guest memory accesses are
 //   sequentially consistent: lifted code needs no `volatile` and no atomics
-//   beyond the guest's own lock-prefixed instructions. One assumption remains
-//   (m1-results.md): lifted code does not cache guest memory in host
-//   registers across guest instructions. The `may_alias` accessors give that
-//   today, since every guest store may alias `uc2_mem` itself; `restrict` or
-//   a cached `uc2_mem` would need a new ruling.
-// - Preemption lands between host instructions, not guest instructions. A
-//   guest read-modify-write without `lock` (inc [m]), which no interrupt can
-//   split on the P3, is a load, an op and a store in lifted code, and a tick
-//   between them can switch threads. Code that relies on single-instruction
-//   atomicity instead of IRQL, cli or lock-prefixed instructions would race
-//   (see the Task 4 report).
+//   beyond the guest's own lock-prefixed instructions. With safepoints this
+//   no longer depends on how the compiler treats `may_alias` accesses: a
+//   thread switch happens only inside a call to an external function
+//   (uc2_safepoint or another hook), before which the compiler must have
+//   stored every guest-memory write and after which it must reload guest
+//   memory, which is reachable through the global uc2_mem.
 //
 // ---- Guest thread layout (guest memory)
 //

@@ -20,6 +20,7 @@ fn add_eax_ecx_golden() {
     let want = "\
 void f_00300000(GuestContext *ctx) {
   (void)ctx;
+  if (__builtin_expect(ctx->preempt, 0)) uc2_safepoint(ctx);
   /* 00300000: add eax,ecx */
   {
     uint32_t a = ctx->r[EAX], b = ctx->r[ECX], r = a + b;
@@ -166,4 +167,62 @@ fn fallthrough_tail_call_keeps_flags_the_target_reads() {
         c[cmp..call].contains("ctx->zf ="),
         "ZF must be materialised: {c}"
     );
+}
+
+/// R11b: the preemption poll runs at function entry and at loop headers
+/// (blocks a backward branch targets), right after the label; blocks that
+/// are only reached forward have none.
+#[test]
+fn safepoints_at_entry_and_loop_heads() {
+    const POLL: &str = "  if (__builtin_expect(ctx->preempt, 0)) uc2_safepoint(ctx);\n";
+    // entry: dec ecx; jnz entry (the entry is also the loop header)
+    let mut a = CodeAssembler::new(32).unwrap();
+    let mut top = a.create_label();
+    a.set_label(&mut top).unwrap();
+    a.dec(ecx).unwrap();
+    a.jnz(top).unwrap();
+    let c = lift_snippet(&a.assemble(VA as u64).unwrap(), VA).unwrap();
+    assert_eq!(c.matches(POLL).count(), 1, "{c}");
+    assert!(
+        c.contains(&format!("L_{VA:08x}:;\n{POLL}  /* {VA:08x}: dec ecx */")),
+        "{c}"
+    );
+
+    // mov eax,0; L1: inc eax; cmp eax,10; jb L1; test eax,eax; je SKIP; nop; SKIP: ret
+    let mut a = CodeAssembler::new(32).unwrap();
+    let (mut l1, mut skip) = (a.create_label(), a.create_label());
+    a.mov(eax, 0).unwrap();
+    a.set_label(&mut l1).unwrap();
+    a.inc(eax).unwrap();
+    a.cmp(eax, 10).unwrap();
+    a.jb(l1).unwrap();
+    a.test(eax, eax).unwrap();
+    a.je(skip).unwrap();
+    a.nop().unwrap();
+    a.set_label(&mut skip).unwrap();
+    a.ret().unwrap();
+    let r = a
+        .assemble_options(
+            VA as u64,
+            iced_x86::BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
+        )
+        .unwrap();
+    let c = lift_snippet(&r.inner.code_buffer, VA).unwrap();
+    let l1_va = r.label_ip(&l1).unwrap() as u32;
+    let skip_va = r.label_ip(&skip).unwrap() as u32;
+    // Entry: the poll comes first, before the first instruction.
+    assert!(
+        c.starts_with(&format!(
+            "void f_{VA:08x}(GuestContext *ctx) {{\n  (void)ctx;\n{POLL}  /* {VA:08x}: mov eax,0 */"
+        )),
+        "{c}"
+    );
+    // The loop header has it right after its label.
+    assert!(c.contains(&format!("L_{l1_va:08x}:;\n{POLL}")), "{c}");
+    // The forward-only target has a label but no poll.
+    assert!(
+        c.contains(&format!("L_{skip_va:08x}:;\n  /* {skip_va:08x}: ret */")),
+        "{c}"
+    );
+    assert_eq!(c.matches(POLL).count(), 2, "{c}");
 }

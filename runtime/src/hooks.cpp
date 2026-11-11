@@ -10,6 +10,8 @@
 //   uc2_kernel_call, uc2_unimpl, uc2_privileged, uc2_port_in, uc2_port_out,
 //   uc2_store_table, uc2_interrupt, uc2_cpuid, uc2_rdtsc, uc2_ret_mismatch,
 //   uc2_hle, uc2_set_if (here)
+// uc2_safepoint (ABI 3) is the exception: it is the poll itself, and yields
+// directly (token::safepoint) without a scope.
 #include <uc2rt/guest.h>
 
 #include <cstdio>
@@ -171,3 +173,5 @@ void uc2_set_if(GuestContext *c, uint32_t, uint32_t on) {
   HookScope scope;
   set_if(c, on != 0);
 }
+
+void uc2_safepoint(GuestContext *c) { token::safepoint(c); }
