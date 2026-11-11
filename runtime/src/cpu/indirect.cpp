@@ -13,6 +13,7 @@
 #include <mutex>
 
 #include "config.h"
+#include "cpu/token.h"
 #include "kernel/dispatch.h"
 
 namespace uc2rt {
@@ -37,6 +38,16 @@ const UC2FuncEntry *find_func(uint32_t addr) {
     else hi = mid;
   }
   return lo < g_count && g_table[lo].addr == addr ? &g_table[lo] : nullptr;
+}
+
+const UC2FuncEntry *find_func_containing(uint32_t addr) {
+  uint32_t lo = 0, hi = g_count;  // first entry with address > addr
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (g_table[mid].addr <= addr) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo ? &g_table[lo - 1] : nullptr;
 }
 
 std::string caller_name(const void *host_addr) {
@@ -86,25 +97,29 @@ void indirect_miss(uint32_t target, const void *host_return_address) {
 
 }  // namespace uc2rt
 
-void uc2_call_indirect(GuestContext *c, uint32_t target) {
-  // The return address is already pushed, which is what a kernel call expects.
+namespace {
+// The runtime part of an indirect transfer, inside a HookScope; returns the
+// guest function to run (after the scope has closed), or nullptr when the
+// target was a kernel export, already called.
+__attribute__((noinline)) uc2_fn resolve(GuestContext *c, uint32_t target, const void *ra) {
+  uc2rt::HookScope scope;
   if (uc2rt::kernel::is_sentinel(target)) {
     uc2rt::kernel::call(*c, uc2rt::kernel::sentinel_ordinal(target));
-    return;
+    return nullptr;
   }
   const UC2FuncEntry *e = uc2rt::find_func(target);
-  if (!e) uc2rt::indirect_miss(target, __builtin_return_address(0));
-  e->fn(c);
+  if (!e) uc2rt::indirect_miss(target, ra);
+  return e->fn;
+}
+}  // namespace
+
+void uc2_call_indirect(GuestContext *c, uint32_t target) {
+  // The return address is already pushed, which is what a kernel call expects.
+  if (uc2_fn f = resolve(c, target, __builtin_return_address(0))) f(c);
 }
 
 void uc2_jump_indirect(GuestContext *c, uint32_t target) {
   // A tail jump: the caller's return address is on top of the stack, so a
   // sentinel target is the same kernel call as above.
-  if (uc2rt::kernel::is_sentinel(target)) {
-    uc2rt::kernel::call(*c, uc2rt::kernel::sentinel_ordinal(target));
-    return;
-  }
-  const UC2FuncEntry *e = uc2rt::find_func(target);
-  if (!e) uc2rt::indirect_miss(target, __builtin_return_address(0));
-  e->fn(c);
+  if (uc2_fn f = resolve(c, target, __builtin_return_address(0))) f(c);
 }

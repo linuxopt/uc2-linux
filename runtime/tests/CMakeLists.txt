@@ -32,6 +32,16 @@ set_target_properties(test_dispatch PROPERTIES ENABLE_EXPORTS ON)
 uc2_warnings(test_dispatch)
 add_test(NAME test_dispatch COMMAND test_dispatch)
 
+# Guest threads, the CPU token, IRQL and time. thread_guest.c is hand-written
+# lifted-style guest code, compiled as C with the generated code's flags.
+add_executable(test_threads test_threads.cpp thread_guest.c ${UC2RT_SOURCES_ABS})
+target_include_directories(test_threads PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_threads PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+set_source_files_properties(thread_guest.c PROPERTIES
+    COMPILE_OPTIONS "-std=c11;-fno-strict-aliasing;-fwrapv;-ffp-model=strict;-mno-red-zone")
+uc2_warnings(test_threads)
+add_test(NAME test_threads COMMAND test_threads)
+
 # uc2-run --info against a two-function stand-in for the generated game.
 add_library(fake_game SHARED fake_game.c)
 target_link_libraries(fake_game PRIVATE uc2rt)

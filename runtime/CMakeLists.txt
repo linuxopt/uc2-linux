@@ -61,7 +61,9 @@ endfunction()
 set(UC2RT_SOURCES
     src/log.cpp src/config.cpp src/game.cpp src/hooks.cpp
     src/mem/guest_memory.cpp src/mem/phys_alloc.cpp src/mem/xbe_loader.cpp
-    src/kernel/dispatch.cpp src/kernel/data_exports.cpp src/cpu/indirect.cpp)
+    src/kernel/dispatch.cpp src/kernel/data_exports.cpp src/cpu/indirect.cpp
+    src/cpu/token.cpp src/cpu/thread.cpp src/cpu/irql.cpp src/cpu/time.cpp src/cpu/cpuid.cpp
+    src/cpu/ports.cpp src/cpu/fpstate.cpp)
 set(UC2RT_SOURCES_ABS "")
 foreach(f ${UC2RT_SOURCES})
   list(APPEND UC2RT_SOURCES_ABS ${CMAKE_CURRENT_SOURCE_DIR}/${f})

@@ -1,0 +1,50 @@
+// I/O ports the game touches with in/out. The table starts empty: each entry
+// is added with its evidence (call site and what the value means), and every
+// other access ends the run (exit 77) naming the port, size and function.
+//
+// Known sites in the reference disc (lift census), still unhandled:
+// - 0x388c98 `out dx,al`
+// - 0x38d1cd `in al,dx` with DX = 0x80C0
+#include <cstdio>
+#include <array>
+
+#include "cpu/cpu.h"
+#include "log.h"
+
+namespace uc2rt::cpu {
+namespace {
+
+// {port, sizes, in, out, "evidence"}; grow the array size with each entry.
+constexpr std::array<Port, 0> kPorts{};
+
+const Port *find(uint16_t port, int size) {
+  for (const Port &p : kPorts)
+    if (p.port == port && (p.sizes & size)) return &p;
+  return nullptr;
+}
+
+uint32_t mask(int size) { return size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu; }
+
+[[noreturn]] void unknown(const char *dir, uint32_t addr, uint16_t port, int size) {
+  char buf[200];
+  std::snprintf(buf, sizeof buf, "unknown I/O port: %s port 0x%04x, size %d, at %s", dir, port, size,
+                where(addr).c_str());
+  fatal(77, buf);
+}
+
+}  // namespace
+
+void port_in(GuestContext &c, uint32_t addr, uint16_t port, int size) {
+  const Port *p = find(port, size);
+  if (!p || !p->in) unknown("in from", addr, port, size);
+  const uint32_t m = mask(size);
+  c.r[EAX] = (c.r[EAX] & ~m) | (p->in(size) & m);
+}
+
+void port_out(GuestContext &c, uint32_t addr, uint16_t port, int size) {
+  const Port *p = find(port, size);
+  if (!p || !p->out) unknown("out to", addr, port, size);
+  p->out(size, c.r[EAX] & mask(size));
+}
+
+}  // namespace uc2rt::cpu

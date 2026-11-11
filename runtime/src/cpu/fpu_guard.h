@@ -24,6 +24,9 @@ class FpuGuard {
   // use it to read and change the *guest's* FP state, which the guard holds
   // while the handler runs with the runtime defaults.
   static FpuGuard *current() { return slot(); }
+  // Forgets the calling thread's guards: for a guest thread whose frames were
+  // abandoned by thread_exit (R9).
+  static void reset_thread() { slot() = nullptr; }
 
   // The saved guest x87 environment: the 28-byte fnstenv image (FCW at byte 0,
   // FSW at 4, tag word at 8). The destructor restores whatever is in it.

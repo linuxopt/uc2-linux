@@ -127,7 +127,7 @@ namespace {
 uint16_t g_fcw_in;
 uint32_t g_mxcsr_in, g_fsw_in;
 }
-UC2_KERNEL(KeStallExecutionProcessor) {
+UC2_KERNEL(DbgBreakPointWithStatus) {  // STD 1 (ordinal 6), not a UC2 import
   uint16_t fcw, fsw;
   __asm__ volatile("fnstcw %0" : "=m"(fcw));
   __asm__ volatile("fnstsw %0" : "=m"(fsw));
@@ -236,7 +236,7 @@ TEST_CASE("fpu_restored", "[dispatch]") {
   REQUIRE((fsw_before & 0x20) != 0);
   REQUIRE((mxcsr_before & 0x20) != 0);
 
-  uc2_kernel_call(&c, 151);
+  uc2_kernel_call(&c, 6);
 
   uint16_t fcw;
   __asm__ volatile("fnstcw %0" : "=m"(fcw));
@@ -458,12 +458,12 @@ TEST_CASE("kdata_thunks", "[dispatch]") {
   env();
   REQUIRE(kdata_has_initializer(322));   // XboxHardwareInfo
   REQUIRE(kdata_has_initializer(162));   // KiBugCheckData
-  REQUIRE_FALSE(kdata_has_initializer(156));  // KeTickCount: none registered here
+  REQUIRE_FALSE(kdata_has_initializer(31));   // ExTimerObjectType: none registered
   REQUIRE_FALSE(kdata_has_initializer(160));  // a function export
   REQUIRE_FALSE(kdata_has_initializer(5000));
 
   // Slot i imports ords[i]: a function, three data exports (one twice), a function.
-  const uint32_t ords[] = {160, 322, 156, 162, 322, 187};
+  const uint32_t ords[] = {160, 322, 31, 162, 322, 187};
   const uint32_t thunk = g_stack + 0x2000;
   std::memset(uc2_mem + thunk, 0xEE, sizeof ords);
   init_thunks(thunk, ords, 6);
@@ -478,13 +478,13 @@ TEST_CASE("kdata_thunks", "[dispatch]") {
   REQUIRE(kdata_va(322) == hw);
   REQUIRE(kdata_va(160) == 0);
   REQUIRE(std::memcmp(uc2_mem + hw, "HWINFO!!", 8) == 0);
-  REQUIRE(M32(tick) == 0);  // no initializer: zero-filled at its documented size (4)
+  for (uint32_t i = 0; i < 28; i++) REQUIRE(uc2_mem[tick + i] == 0);  // no initializer: zero-filled (28 bytes)
   REQUIRE(uc2_mem[bug + 63] == 0x5A);
   for (uint32_t i = 0; i < 63; i++) REQUIRE(uc2_mem[bug + i] == 0);
   // The objects do not overlap.
-  REQUIRE((tick >= hw + 8 || hw >= tick + 4));
+  REQUIRE((tick >= hw + 8 || hw >= tick + 28));
   REQUIRE((bug >= hw + 8 || hw >= bug + 64));
-  REQUIRE((bug >= tick + 4 || tick >= bug + 64));
+  REQUIRE((bug >= tick + 28 || tick >= bug + 64));
   // Calling it again keeps the same objects.
   init_thunks(thunk, ords, 6);
   REQUIRE(M32(thunk + 4) == hw);

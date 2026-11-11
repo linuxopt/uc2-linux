@@ -1,6 +1,7 @@
 // Process-wide runtime configuration. Minimal: Task 3 needs only the data dir
 // (for build/hints.txt); later tasks add fields.
 #pragma once
+#include <cstdint>
 #include <string>
 
 #include "log.h"
@@ -12,6 +13,8 @@ struct Config {
   // ~/.local/share/uc2-native. main.cpp overrides it from --data-dir; tests
   // set it directly.
   std::string data_dir;
+  // Preemption quantum of the CPU token (cpu/token.h), in microseconds.
+  uint32_t quantum_us = 2000;
 };
 
 // The single instance; the default data_dir is computed on first use.

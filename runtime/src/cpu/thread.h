@@ -1,0 +1,231 @@
+// Guest threads and the execution model.
+//
+// ---- Execution model (M2 ruling; settles the M1 obligation "memory model first")
+//
+// Guest threads are host threads, but exactly one of them executes guest code
+// at a time: the one holding the CPU token (cpu/token.h). This is the Xbox's
+// own model. The Xbox has a single Pentium III core, and the code UC2 runs on
+// it (the kernel's callers in XAPI, D3D, DSOUND and the game) uses raising
+// IRQL to DISPATCH_LEVEL (KeRaiseIrqlToDpcLevel and KfRaiseIrql: 121 call
+// sites, KfLowerIrql: 166) and `cli` as locks, which only exclude other threads on one core.
+// So:
+// - A timer preempts the token holder every quantum (default 2 ms), as the
+//   Xbox clock interrupt does, so a thread spinning on memory with no kernel
+//   calls still lets the others run.
+// - IRQL >= DISPATCH_LEVEL and IF = 0 suppress that preemption, as on the
+//   Xbox (the scheduler runs at DISPATCH_LEVEL; cli masks the clock).
+// - Runtime code is never preempted by the timer: a tick inside a hook only
+//   sets pending_yield, honoured when the hook returns to guest code. A
+//   thread can then never be descheduled while it holds malloc's lock or a
+//   runtime mutex with the token (the holder of the token runs alone, so a
+//   waiter for that lock would never get to run).
+// - Blocking runtime calls (delays, waits, I/O) release the token and take
+//   it back afterwards (blocking_region).
+// - Memory: passing the token is a full barrier (seq_cst atomics plus a
+//   futex syscall on both sides), and guest code only runs while its thread
+//   holds the token. Every guest store before a handoff is therefore visible
+//   to the next holder, and the threads' guest memory accesses are
+//   sequentially consistent: lifted code needs no `volatile` and no atomics
+//   beyond the guest's own lock-prefixed instructions. One assumption remains
+//   (m1-results.md): lifted code does not cache guest memory in host
+//   registers across guest instructions. The `may_alias` accessors give that
+//   today, since every guest store may alias `uc2_mem` itself; `restrict` or
+//   a cached `uc2_mem` would need a new ruling.
+// - Preemption lands between host instructions, not guest instructions. A
+//   guest read-modify-write without `lock` (inc [m]), which no interrupt can
+//   split on the P3, is a load, an op and a store in lifted code, and a tick
+//   between them can switch threads. Code that relies on single-instruction
+//   atomicity instead of IRQL, cli or lock-prefixed instructions would race
+//   (see the Task 4 report).
+//
+// ---- Guest thread layout (guest memory)
+//
+// A kernel-window block (physical RAM) per thread holds the KPCR at +0 and the
+// ETHREAD (KTHREAD first) at +0x400, followed by ThreadExtensionSize bytes.
+// ctx.fs_base is the KPCR. The guest stack is a VirtAlloc region whose lowest
+// page is an uncommitted guard page; the TLS area sits at its top:
+//
+//   region base       guard page (PROT_NONE)
+//   + PAGE            StackLimit (KPCR+0x08, KTHREAD+0x20)
+//   ...               stack, growing down from ESP = TlsData & ~15
+//   TlsData           KTHREAD+0x28: TlsDataSize bytes
+//   StackBase         = region end (KPCR+0x04, KTHREAD+0x1C)
+//
+// KPCR fields (NT-derived Xbox KPCR: NT_TIB at +0, then SelfPcr, Prcb, Irql
+// and the embedded KPRCB at +0x28). The game reads +0x00, +0x04, +0x20,
+// +0x24, +0x28 and +0x58 (census of `fs:` operands in a lift of the
+// reference disc: 359 accesses to +0, 18 to +0x20, 10 to +0x24, 6 to +0x58,
+// 5 to +0x28, 3 to +0x04, nothing else, and no writes except to +0):
+//   +0x00 NtTib.ExceptionList = 0xFFFFFFFF (end of the SEH chain)
+//   +0x04 NtTib.StackBase, +0x08 NtTib.StackLimit, +0x18 NtTib.Self = KPCR
+//   +0x1C SelfPcr = KPCR, +0x20 Prcb = KPCR + 0x28
+//   +0x24 Irql (UCHAR; mirrored in the thread's SchedState)
+//   +0x28 PrcbData.CurrentThread = this thread's KTHREAD
+//   +0x58 PrcbData.DpcRoutineActive (KPRCB+0x30) = 0 outside a DPC. Evidence:
+//         every reader is `mov eax,fs:[58h]; test/cmp eax,0; je` guarding a
+//         KeSaveFloatingPointState / KeRestoreFloatingPointState pair
+//         (0x26e071/0x26e214, 0x26f245, 0x26f604), i.e. the inline
+//         KeIsExecutingDpc() that DSOUND uses to save the interrupted
+//         thread's FPU state when it runs in a DPC. Task 5's DPC thread sets
+//         it to 1 around DPC routines.
+//   +0x278 (Prcb+0x250): XAPI reads it (0x265a62, 0x266355, 0x26861b, ...)
+//         as a debug-monitor pointer and skips its block when it is 0. The
+//         KPCR area is zero-filled, so it stays 0.
+// nxdk's xboxkrnl.h has no KPCR definition; the names above follow the NT
+// x86 KPCR/KPRCB the Xbox kernel derives from, and the offsets are what the
+// game's code dereferences.
+//
+// KTHREAD (nxdk xboxkrnl.h layout, CC0): +0x00 Header (Type 6 = ThreadObject,
+// SignalState at +0x04 becomes 1 on exit), +0x1C StackBase, +0x20 StackLimit,
+// +0x24 KernelStack, +0x28 TlsData, +0x32 Priority, +0x31 Saturation,
+// +0x70 BasePriority, +0x77 HasTerminated. ETHREAD: +0x118 ExitStatus,
+// +0x124 UniqueThread, +0x128 StartAddress. sizeof(ETHREAD) = 0x138.
+//
+// TLS. The KTHREAD TLS pointer is TlsData at +0x28. Evidence from the game:
+// - The XBE entry (0x26867f) computes TlsDataSize = ((zero_fill + raw_end -
+//   raw_start + 15) & ~15) + 4, stores it for CreateThread and writes
+//   *index_addr = -(TlsDataSize / 4).
+// - XAPI's CreateThread (0x2673cd) passes that size as PsCreateSystemThreadEx's
+//   TlsDataSize, with SystemRoutine = XapiThreadStartup (0x267335).
+// - XapiThreadStartup reads fs:[28h] (CurrentThread) and [eax+28h]
+//   (TlsData), stores TlsData + 4 at TlsData[0], copies the template to
+//   TlsData + 4 and zero-fills zero_fill bytes after it.
+// - TLS accesses (0x26366e, 0x263696, 0x268637) are `mov ecx,fs:[4]`
+//   (StackBase), `mov eax,[index]`, `mov eax,[ecx+eax*4]`: with the negative
+//   index that is [StackBase - TlsDataSize] = TlsData[0], the block pointer.
+// So the kernel's part, implemented here, is TlsData = StackBase - TlsDataSize
+// (zero-filled) at the top of the stack region. Threads the runtime creates
+// with a template (the boot thread, Task 9) get XAPI's layout filled in by the
+// runtime: TlsData[0] = TlsData + 4, the template, zero_fill zeros, and
+// *index_addr = -(TlsDataSize / 4), the value the entry computes itself.
+//
+// ---- Thread start and exit
+//
+// PsCreateSystemThreadEx starts a host pthread running a trampoline that
+// binds the thread-locals, creates the preemption timer, takes the token
+// (passing the suspend gate for CreateSuspended), sigsetjmps (R9), and calls
+// SystemRoutine(StartRoutine, StartContext) when SystemRoutine is non-null,
+// else StartRoutine(StartContext), both stdcall, through the function table.
+// A return from that routine, or PsTerminateSystemThread, ends the thread:
+// thread_exit() siglongjmps back to the trampoline, which resets the runtime
+// state of the abandoned frames (in_runtime, FpuGuard, the host FPU), marks
+// the thread terminated (KTHREAD/ETHREAD fields and the object hook), frees
+// the guest stack, releases the token and returns.
+#pragma once
+#include <pthread.h>
+#include <setjmp.h>
+
+#include <atomic>
+#include <cstdint>
+
+#include <uc2rt/guest.h>
+#include <uc2rt/uc2fs.h>
+
+#include "cpu/token.h"
+#include "log.h"
+#include "mem/guest_memory.h"
+
+namespace uc2rt {
+
+namespace kpcr {
+constexpr uint32_t ExceptionList = 0x00, StackBase = 0x04, StackLimit = 0x08, Self = 0x18,
+                   SelfPcr = 0x1C, Prcb = 0x20, Irql = 0x24, PrcbData = 0x28,
+                   CurrentThread = 0x28, DpcRoutineActive = 0x58;
+constexpr uint32_t SIZE = 0x400;  // zero-filled area reserved for the KPCR
+}  // namespace kpcr
+
+namespace kthread {
+constexpr uint32_t Type = 0x00, Size = 0x02, SignalState = 0x04, StackBase = 0x1C,
+                   StackLimit = 0x20, KernelStack = 0x24, TlsData = 0x28, Saturation = 0x31,
+                   Priority = 0x32, BasePriority = 0x70, HasTerminated = 0x77;
+// ETHREAD fields (KTHREAD is its first member).
+constexpr uint32_t ExitStatus = 0x118, UniqueThread = 0x124, StartAddress = 0x128;
+constexpr uint32_t KTHREAD_SIZE = 0x108, ETHREAD_SIZE = 0x138;
+constexpr uint8_t ThreadObject = 6;
+constexpr uint32_t ETHREAD_OFFSET = kpcr::SIZE;  // inside the per-thread kernel block
+}  // namespace kthread
+
+// Return address the trampoline pushes for the start routine: not code, so a
+// guest jump to it is an indirect miss.
+constexpr uint32_t THREAD_RETURN = 0xFFFDF000u;
+constexpr int32_t NORMAL_BASE_PRIORITY = 8;  // the Xbox process base priority
+
+struct ThreadParams {
+  uint32_t stack_size = 0;       // KernelStackSize (rounded up to pages, min MIN_STACK)
+  uint32_t tls_size = 0;         // TlsDataSize (rounded up to 4), zero-filled
+  const Uc2XbeTls *tls_template = nullptr;  // runtime-filled XAPI TLS layout (boot thread)
+  uint32_t extension_size = 0;   // ThreadExtensionSize, after the ETHREAD
+  uint32_t start_routine = 0;    // guest address
+  uint32_t start_context = 0;
+  uint32_t system_routine = 0;   // 0: call start_routine(start_context) directly
+  bool suspended = false;        // CreateSuspended
+};
+
+struct GuestThread {
+  token::SchedState sched;
+  GuestContext ctx;
+  uint32_t kpcr = 0, ethread = 0;      // guest VAs (ethread == the KTHREAD)
+  uint32_t kblock_pa = 0;              // physical block holding both
+  uint32_t stack_region = 0, stack_base = 0, stack_limit = 0;
+  uint32_t tls_data = 0, tls_size = 0;
+  uint32_t handle = 0, id = 0;
+  ThreadParams params;
+  int32_t exit_status = 0;
+  std::atomic<uint32_t> terminated{0};  // futex word for host-side waiters
+  sigjmp_buf exit_jmp;
+  pthread_t host{};
+};
+
+namespace thread {
+
+constexpr uint32_t MIN_STACK = 64u << 10;
+constexpr uint32_t HOST_STACK = 16u << 20;  // host stack of a guest thread (lifted frames)
+
+// Gives the thread module its allocators (boot, tests). Also sets the
+// quantum from config().quantum_us.
+UC2RT_API void init(mem::PhysAlloc &phys, mem::VirtAlloc &virt);
+
+// Creates and starts a guest thread. Failure to get memory returns nullptr.
+UC2RT_API GuestThread *create(const ThreadParams &p);
+
+// The calling guest thread, or nullptr.
+UC2RT_API GuestThread *current();
+
+// Host-side wait for a thread to terminate; false on timeout (ns < 0: forever).
+UC2RT_API bool wait_terminated(GuestThread *t, int64_t timeout_ns);
+
+// NtSuspendThread / NtResumeThread: previous suspend count. A suspended
+// thread stops at its next token acquire (it cannot be running: the caller
+// holds the token), or immediately when it suspends itself.
+UC2RT_API uint32_t suspend(GuestThread *t);
+UC2RT_API uint32_t resume(GuestThread *t);
+constexpr uint32_t MAX_SUSPEND_COUNT = 0x7F;
+
+// ---- Interim thread handles. Task 5's handle table takes these over by
+// installing its own hooks; until then thread handles come from a private
+// range (0xA0000004 + 4n) and NtCurrentThread() (-2) names the caller.
+struct ObjectHooks {
+  uint32_t (*create_handle)(GuestThread &t);   // handle stored in *ThreadHandle
+  GuestThread *(*resolve_handle)(uint32_t h);  // nullptr: not a thread handle
+  void (*on_terminated)(GuestThread &t);       // with the token held, before it is released
+};
+UC2RT_API void set_object_hooks(const ObjectHooks &h);
+UC2RT_API GuestThread *from_handle(uint32_t h);
+constexpr uint32_t CURRENT_THREAD_HANDLE = 0xFFFFFFFEu;
+// The thread whose KTHREAD is at guest address `kthread`, or nullptr.
+UC2RT_API GuestThread *from_kthread(uint32_t kthread);
+
+// Guest address of the runtime-owned flat GDT (which = 0) or IDT (which = 1)
+// and its limit, for sgdt/sidt.
+UC2RT_API void descriptor_table(int which, uint32_t *base, uint16_t *limit);
+
+}  // namespace thread
+
+// Ends the calling guest thread (R9): siglongjmps to its trampoline, which
+// marks it terminated with `status` and releases the token. Fatal (exit 77)
+// on a thread that is not a guest thread. Handlers calling it must hold no
+// lock and no RAII resource beyond FpuGuard/HookScope, whose state the
+// trampoline resets.
+[[noreturn]] UC2RT_API void thread_exit(int32_t status);
+
+}  // namespace uc2rt

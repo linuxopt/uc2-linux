@@ -15,6 +15,9 @@ UC2RT_API void set_func_table(const UC2FuncEntry *table, uint32_t count);
 
 // Entry for exactly `addr`, or nullptr.
 const UC2FuncEntry *find_func(uint32_t addr);
+// The entry with the highest address <= `addr` (the function that probably
+// contains it), or nullptr.
+const UC2FuncEntry *find_func_containing(uint32_t addr);
 
 // "f_xxxxxxxx" when `host_addr` lies inside such a function of a loaded
 // library (the game .so exports its f_ symbols), otherwise "unknown".
