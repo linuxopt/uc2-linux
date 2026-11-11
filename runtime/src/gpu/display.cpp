@@ -181,6 +181,8 @@ bool init_vulkan() {
   want.depthClamp = have.depthClamp;
   want.fillModeNonSolid = have.fillModeNonSolid;
   want.samplerAnisotropy = have.samplerAnisotropy;
+  want.occlusionQueryPrecise = have.occlusionQueryPrecise;
+  g_ctx.occlusion_precise = have.occlusionQueryPrecise;
   g_ctx.depth_clamp = have.depthClamp;
   g_ctx.bc = have.textureCompressionBC;
   VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};

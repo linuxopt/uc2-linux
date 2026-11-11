@@ -87,5 +87,20 @@ mappings are approximated as 2x−1.
 `UC2_GPU_MARK_MODES=9,16,...` tints the draws that use those modes magenta,
 to find what a mode is used for.
 
-Visibility tests (`GET_REPORT`) still report every object as visible (a
-pixel count of 0x4000), so coronas can show through walls.
+## Visibility tests
+
+`GET_REPORT` pixel counts come from Vulkan occlusion queries. Each draw made
+while `SET_ZPASS_PIXEL_COUNT_ENABLE` is on gets a query, and
+`CLEAR_REPORT_VALUE` (type 1) starts a new count.
+- A report is written at once with the last count known for its address
+  (0x4000, "visible", the first time) and status done.
+- The real count is written once the frame's fence signals, at the next
+  frame's start, and becomes the address's known count. Its resolution is
+  divided by the square of the internal scale.
+- A test never waits on the host GPU. The game polls reports in loops, and
+  waiting there would deadlock, since nothing is submitted while it polls.
+  Results are one frame late, which visibility uses tolerate.
+- Without precise occlusion queries, any passing draw counts as 0x4000.
+
+In a CTF-Aqueduct match about 70% of the tests come back hidden: glows and
+lights behind walls. The frame log reports totals every 600 frames.

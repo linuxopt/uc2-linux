@@ -41,6 +41,7 @@ struct VkContext {
   uint32_t qfamily = 0;
   bool depth_clamp = false;
   bool bc = false;  // BC1-3 (DXT) textures
+  bool occlusion_precise = false;  // occlusion queries count samples (not just any/none)
 };
 UC2RT_API const VkContext *vulkan();
 

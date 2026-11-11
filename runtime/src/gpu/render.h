@@ -15,6 +15,17 @@ void draw(const KelvinState &s);
 void clear(const KelvinState &s, uint32_t flags);  // NV097_CLEAR_SURFACE
 void flip(const KelvinState &s);
 
+// Visibility tests (pixel counts). zpass: SET_ZPASS_PIXEL_COUNT_ENABLE.
+// clear_report: CLEAR_REPORT_VALUE (the count restarts). report: GET_REPORT
+// of the pixel count to guest address `va` (the 16-byte report: timestamp,
+// count, status). The report is written at once with the last count known
+// for `va` (the object counts as visible until one is), and again with this
+// test's count once the GPU has finished the frame: a test never waits for
+// the GPU. False without a renderer (the caller writes the report).
+void zpass(bool on);
+void clear_report();
+bool report(uint32_t va);
+
 // Internal resolution multiplier (1 = the Xbox's own), from UC2_RES_SCALE.
 float scale();
 

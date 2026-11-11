@@ -94,7 +94,7 @@ void kelvin_method(uint32_t m, uint32_t data) {
       // type (bits 24-31) is 1, the passed-pixel count. The report: 64-bit
       // timestamp, the count, and a status word the GPU sets to 0 (done;
       // Direct3D keeps 0xFFFFFFFF there while the test is pending). Pixels
-      // are not counted yet: every test reports its object as visible.
+      // are counted by the renderer's occlusion queries.
       const uint32_t phys = data & 0x00FFFFFFu;
       if (phys + 16 <= (128u << 20)) {
         const uint32_t va = 0x80000000u + phys;
@@ -102,13 +102,19 @@ void kelvin_method(uint32_t m, uint32_t data) {
         stamp++;
         M32(va + 0) = uint32_t(stamp);
         M32(va + 4) = uint32_t(stamp >> 32);
-        M32(va + 8) = g_zpass_enabled ? 0x4000u : 0u;
+        // The renderer counts pixels (render::report); without one, every
+        // tested object is visible.
+        if (!render::report(va)) M32(va + 8) = g_zpass_enabled ? 0x4000u : 0u;
         M32(va + 12) = 0;
       }
       return;
     }
     case ZPASS_PIXEL_COUNT_ENABLE:
       g_zpass_enabled = data != 0;
+      render::zpass(g_zpass_enabled);
+      return;
+    case CLEAR_REPORT_VALUE:
+      if ((data & 0xFF) == 1) render::clear_report();  // the pixel-count report
       return;
     case FLIP_STALL:
       render::flip(g_s);

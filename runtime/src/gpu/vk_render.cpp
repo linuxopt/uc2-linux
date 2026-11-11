@@ -90,6 +90,21 @@ struct R {
   float scale = 1.0f;
   bool failed = false;
   uint64_t draws = 0, skipped = 0;
+  // Visibility tests: an occlusion query around every draw made while the
+  // pixel counter is on; the queries since the last CLEAR_REPORT_VALUE make
+  // up the next report.
+  static constexpr uint32_t QUERIES = 8192;
+  VkQueryPool queries = VK_NULL_HANDLE;
+  uint32_t queries_used = 0;
+  bool zpass = false;
+  std::vector<uint32_t> counting;  // query indices since the last clear
+  struct PendingReport {
+    uint32_t va;
+    std::vector<uint32_t> queries;
+  };
+  std::vector<PendingReport> reports;  // this frame's, resolved after its fence
+  std::unordered_map<uint32_t, uint32_t> last_count;  // by report address
+  uint64_t reports_total = 0, reports_hidden = 0, reports_resolved = 0;
 };
 
 R &g = *new R;
@@ -261,7 +276,43 @@ bool init_once() {
              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, 2);
   log("gpu: renderer ready (internal resolution x%.2g, depth %s)", double(g.scale),
       g.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? "D32S8" : "D24S8");
+  {
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_OCCLUSION;
+    qi.queryCount = R::QUERIES;
+    if (vkCreateQueryPool(g.vk->device, &qi, nullptr, &g.queries) != VK_SUCCESS) g.queries = VK_NULL_HANDLE;
+  }
   return true;
+}
+
+// The reports of the frame whose fence just signalled: their pixel counts
+// (at the Xbox's resolution) become the counts of their addresses.
+void resolve_reports() {
+  if (!g.queries) {
+    g.reports.clear();
+    return;
+  }
+  const float px = g.scale * g.scale;
+  for (const R::PendingReport &r : g.reports) {
+    uint64_t sum = 0;
+    for (uint32_t q : r.queries) {
+      uint64_t v = 0;
+      if (vkGetQueryPoolResults(g.vk->device, g.queries, q, 1, sizeof v, &v, sizeof v, VK_QUERY_RESULT_64_BIT) ==
+          VK_SUCCESS)
+        sum += v;
+    }
+    // Without precise queries a passing draw reports some nonzero number:
+    // count it as fully visible.
+    uint32_t n = uint32_t(std::min<double>(double(sum) / px, 0xFFFFFFF));
+    if (!g.vk->occlusion_precise && sum) n = 0x4000;
+    g.last_count[r.va] = n;
+    M32(r.va + 8) = n;
+    g.reports_resolved++;
+    if (!n) g.reports_hidden++;
+  }
+  g.reports.clear();
+  g.counting.clear();
+  g.queries_used = 0;
 }
 
 void begin_frame() {
@@ -277,6 +328,8 @@ void begin_frame() {
   vkResetCommandBuffer(g.upload, 0);
   vkBeginCommandBuffer(g.cmd, &bi);
   vkBeginCommandBuffer(g.upload, &bi);
+  resolve_reports();
+  if (g.queries) vkCmdResetQueryPool(g.upload, g.queries, 0, R::QUERIES);
   if (g.dummy2d.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
     for (Image *im : {&g.dummy2d, &g.dummycube, &g.dummy3d}) {
       transition(g.upload, *im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1140,7 +1193,28 @@ void draw(const KelvinState &s) {
     vkCmdSetDepthBias(g.cmd, units, 0.0f, slope);
   }
   vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.ring.buf, &voff);
+  const bool counted = g.zpass && g.queries && g.queries_used < R::QUERIES;
+  const uint32_t q = g.queries_used;
+  if (counted) {
+    vkCmdBeginQuery(g.cmd, g.queries, q, g.vk->occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    g.queries_used++;
+    g.counting.push_back(q);
+  }
   vkCmdDraw(g.cmd, count, 1, 0, 0);
+  if (counted) vkCmdEndQuery(g.cmd, g.queries, q);
+}
+
+void zpass(bool on) { g.zpass = on; }
+
+void clear_report() { g.counting.clear(); }
+
+bool report(uint32_t va) {
+  if (!init_once() || !g.queries) return false;
+  const auto it = g.last_count.find(va);
+  M32(va + 8) = it == g.last_count.end() ? 0x4000u : it->second;
+  g.reports.push_back({va, g.counting});
+  g.reports_total++;
+  return true;
 }
 
 void clear(const KelvinState &s, uint32_t flags) {
@@ -1229,6 +1303,10 @@ void flip(const KelvinState &s) {
     log("gpu: frame %llu: %llu draws (%llu skipped), %zu programs, %zu pixel shaders, %zu pipelines, %zu textures",
         (unsigned long long)g.frame, (unsigned long long)g.draws, (unsigned long long)g.skipped, g.vs.size(),
         g.fs.size(), g.pipelines.size(), g.textures.size());
+  if (g.frame % 600 == 1 && g.reports_total)
+    log("gpu: visibility tests: %llu, %llu resolved, %llu of them hidden (%s counts)",
+        (unsigned long long)g.reports_total, (unsigned long long)g.reports_resolved,
+        (unsigned long long)g.reports_hidden, g.vk->occlusion_precise ? "pixel" : "any/none");
 }
 
 }  // namespace uc2rt::gpu::render
