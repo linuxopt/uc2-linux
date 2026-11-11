@@ -62,6 +62,9 @@ Item {
                         required property int index
                         name: index === 0 && root.gameTitle !== "" ? root.gameTitle : modelData
                         logo: index === 0 ? root.logoSource : ""
+                        subtitle: index === 0
+                                  ? qsTr("Disc recognised and saved.\nThe game can't be played yet: the native runtime is still being built.")
+                                  : qsTr("Coming soon")
                     }
                 }
             }

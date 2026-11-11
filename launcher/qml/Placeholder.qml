@@ -4,6 +4,7 @@ import UC2Launcher
 Item {
     property string name
     property string logo: ""
+    property string subtitle: qsTr("Coming soon")
     Column {
         anchors.centerIn: parent
         spacing: 8
@@ -25,7 +26,8 @@ Item {
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Coming soon")
+            text: subtitle
+            horizontalAlignment: Text.AlignHCenter
             color: Theme.textDim
             font.pixelSize: 14
         }

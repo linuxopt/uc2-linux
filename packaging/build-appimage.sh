@@ -107,5 +107,11 @@ fi
 
 # --- pack ------------------------------------------------------------------------------
 mkdir -p "$repo/out"
-ARCH=x86_64 "$tools/appimagetool-x86_64.AppImage" "$appdir" "$out"
+# Pack under a temporary name, then rename over the old file: a running copy
+# of the AppImage (e.g. an open launcher) keeps its inode and is not disturbed.
+tmp_out="$out.tmp.$$"
+trap 'rm -f -- "$tmp_out"' EXIT
+ARCH=x86_64 "$tools/appimagetool-x86_64.AppImage" "$appdir" "$tmp_out"
+mv -f -- "$tmp_out" "$out"
+trap - EXIT
 echo ">> built $out"
