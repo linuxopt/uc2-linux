@@ -95,3 +95,10 @@ target_include_directories(test_gpu PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_gpu PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 uc2_warnings(test_gpu)
 add_test(NAME test_gpu COMMAND test_gpu)
+
+# Input: binding names and the gamepad report layout.
+add_executable(test_input test_input.cpp ${UC2RT_SOURCES_ABS})
+target_include_directories(test_input PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_input PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+uc2_warnings(test_input)
+add_test(NAME test_input COMMAND test_input)

@@ -42,6 +42,25 @@ hle = "XMountUtilityDrive"
 name = "dsound_gp_command"
 hook = "DspCommandMailbox"
 
+# XAPI controller functions (XPP): opening and reading controllers go to the
+# runtime's SDL input (runtime/src/hle/xinput.cpp). XGetDevices and
+# XGetDeviceChanges stay original; the runtime keeps their record current.
+[functions."0x003959d6"]
+name = "XInputOpen"
+hle = "XInputOpen"
+
+[functions."0x00395a2c"]
+name = "XInputClose"
+hle = "XInputClose"
+
+[functions."0x00395a38"]
+name = "XInputGetState"
+hle = "XInputGetState"
+
+[functions."0x00395aab"]
+name = "XInputSetState"
+hle = "XInputSetState"
+
 # Known benign hits of the whole-program checks in report.json (R57).
 # Schema: one [[allow]] table per hit, with `check` (a check name from
 # report.json `checks`), `addr` (the address the check reports) and a

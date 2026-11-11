@@ -73,6 +73,18 @@ void on_fault(int sig, siginfo_t *si, void *uctx) {
       say(buf);
     }
     say("\n");
+    // The lifted functions on the host stack: the guest call stack.
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    say("  guest call stack:");
+    for (int i = 0; i < n; i++) {
+      Dl_info fi{};
+      if (dladdr(frames[i], &fi) && fi.dli_sname && std::strncmp(fi.dli_sname, "f_", 2) == 0) {
+        say(" ");
+        say(fi.dli_sname);
+      }
+    }
+    say("\n");
   }
   ::_exit(74);
 }

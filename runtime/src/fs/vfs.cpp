@@ -113,6 +113,17 @@ bool device_for(const std::vector<std::string> &parts, Resolved *out, size_t *co
       *consumed = 3;
       return true;
     }
+    // The whole disk, raw (Xbox Live keeps account records in its config
+    // area): a sparse image file, all zeros until written.
+    if (p == "partition0") {
+      out->kind = Resolved::Host;
+      out->readonly = false;
+      out->fatx = false;
+      out->host_root = g_data + "/saves/partition0.img";
+      out->device = "\\Device\\Harddisk0\\Partition0";
+      *consumed = 3;
+      return true;
+    }
   }
   return false;
 }
@@ -130,6 +141,14 @@ void init(Uc2Disc *disc, const std::string &data_dir) {
   for (const char *d : {"/override", "/saves/E", "/saves/part2", "/saves/part3", "/saves/part4", "/saves/part5"}) {
     sfs::create_directories(data_dir + d, ec);
     if (ec) fatal(74, "cannot create " + data_dir + d + ": " + ec.message());
+  }
+  // The raw disk image: the size of the retail 8 GB drive, sparse (it takes
+  // space only for what the game writes).
+  const std::string raw = data_dir + "/saves/partition0.img";
+  if (!sfs::exists(raw, ec)) {
+    if (FILE *f = std::fopen(raw.c_str(), "wb")) std::fclose(f);
+    sfs::resize_file(raw, 0x1DD156000ull, ec);
+    if (ec) log("cannot size the raw disk image %s: %s", raw.c_str(), ec.message().c_str());
   }
   g_links.clear();
   g_links[fold("\\??\\D:")] = "\\Device\\CdRom0";

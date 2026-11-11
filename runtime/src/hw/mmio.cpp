@@ -7,6 +7,7 @@
 
 #include "cpu/token.h"
 #include "gpu/pfifo.h"
+#include "hle/xinput.h"
 #include "kernel/objects.h"
 
 #include <chrono>
@@ -115,6 +116,7 @@ void tick() {
   for (unsigned i = 0; i < g_n_mailboxes; i++)
     if (M32(g_mailboxes[i])) M32(g_mailboxes[i]) = 0;
   gpu::poll();
+  hle::xinput_tick();
 }
 
 // NV2A (GPU) registers, base 0xFD000000. Only behaviour Direct3D waits for.

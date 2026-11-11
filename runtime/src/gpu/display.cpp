@@ -1,5 +1,7 @@
 #include "gpu/display.h"
 
+#include "input/input.h"
+
 // Vulkan structs are initialised the idiomatic way, {VK_STRUCTURE_TYPE_...}:
 // the remaining fields are zero by design.
 #pragma clang diagnostic ignored "-Wmissing-field-initializers"
@@ -245,6 +247,7 @@ bool init(const std::string &title, uint32_t width, uint32_t height) {
     return false;
   }
   g_headless = false;
+  input::init();
   return true;
 }
 
@@ -257,7 +260,14 @@ void run_events(bool (*done)()) {
       continue;
     }
     SDL_Event e;
-    while (SDL_WaitEventTimeout(&e, 20)) {
+    // Short waits: controllers are sampled here between events.
+    while (SDL_WaitEventTimeout(&e, 4)) {
+      input::pump(e);
+      // The mouse aims while the window has focus; a click takes it back
+      // after the focus moved away.
+      if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+        SDL_SetWindowRelativeMouseMode(g_window, true);
+      if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) SDL_SetWindowRelativeMouseMode(g_window, false);
       if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
         log("display: window closed: ending the run");
         log_close();
@@ -266,6 +276,7 @@ void run_events(bool (*done)()) {
       }
       if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) g_resized = true;
     }
+    input::refresh();
   }
 }
 

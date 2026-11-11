@@ -37,6 +37,17 @@ void trace(const GuestContext &c, uint32_t addr) {
       M32(sp + 4), M32(sp + 8), M32(sp + 12), M32(sp + 16), M32(sp + 20), M32(sp + 24));
 }
 
+// @traceret: the traced function's result (as many as its entries logged).
+void trace_return(const GuestContext &c, uint32_t addr) {
+  uint32_t n;
+  {
+    std::lock_guard<std::mutex> lk(g_trace_mu);
+    n = g_trace_counts[addr];
+  }
+  if (n > TRACE_LIMIT) return;
+  log("trace f_%08x returns eax=%x (to 0x%08x)", addr, c.r[EAX], c.eip);
+}
+
 }  // namespace
 
 void register_handler(const char *name, Handler fn) {
@@ -59,6 +70,7 @@ void hle_return(GuestContext &c, uint32_t eax, uint32_t stack_arg_bytes) {
 void dispatch(GuestContext &c, uint32_t addr, const char *name) {
   if (name[0] == '@') {
     if (!std::strcmp(name, "@trace")) return trace(c, addr);
+    if (!std::strcmp(name, "@traceret")) return trace_return(c, addr);
   }
   Handler h = find(name);
   if (!h) {
