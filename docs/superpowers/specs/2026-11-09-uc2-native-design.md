@@ -25,9 +25,9 @@ hardware-facing Xbox libraries.
 
 ### Non-goals (v1)
 
-- System link / LAN and online play. Networking is stubbed. The network layer boundary is kept
-  clean so Insignia (insignia.live) support could be added later; that would additionally
-  need a real console identity (keys/HDD key) and Insignia's acceptance of a non-console client.
+- Xbox Live. Live-only features (Live matchmaking, friends, downloadable content) are not
+  emulated; Insignia (insignia.live) would need a real console identity and its own acceptance.
+  Online play is provided by system link over the internet instead (§7a).
 - Temporal upscalers (FSR 2/3, XeSS, DLSS): the original renderer produces no motion vectors.
 - Game versions other than the reference disc (rejected cleanly; addable via profiles).
 - Non-x86-64 hosts.
@@ -270,6 +270,25 @@ unlock all characters / arenas / ladder / cinematics / extras (profile backed up
 - Saves: `~/.local/share/uc2-native/saves/`, one-click backup / restore.
 - All `.ini`-backed options go through the filesystem override layer; the ISO is never modified.
 
+## 7a. Online play (system link over the internet)
+
+Added 2026-11-11 at the user's request.
+
+- The game's own **system link** mode is used. Machines running the port find and join each
+  other through a small **self-hostable Python server** (asyncio, Linux) with a lobby list and a
+  UDP relay, so players behind NAT can connect without port forwarding.
+- The runtime implements the `XNET` system-link path: broadcast and unicast UDP from the
+  game's sockets are tunnelled to the server over UDP. The server assigns each player a
+  virtual Xbox address and forwards packets between the players of one lobby. Xbox Live
+  calls keep reporting "no service".
+- Launcher **Online** tab: server address (one is configurable, none is hard-coded), player
+  name, a lobby browser, and host / join.
+- Cheats and codes are disabled whenever an online session is active, and are never sent
+  to the server. Every player in a lobby must have the same game build (the server checks
+  the XBE hash and the runtime version).
+- The server ships separately from the AppImage (`server/`, plain Python 3, no game data).
+- Milestone: after the game is playable (M4); developed and tested with two local runtimes.
+
 ## 8. Frame rate (uncapped)
 
 UE2 ticks on delta-time, so the approach is: run the engine unlocked, then find and fix
@@ -314,7 +333,7 @@ The ISO path is stored in settings; the ISO itself is opened read-only.
 | M4 | Match playable on controller; saves work |
 | M5 | Audio and movies |
 | M6 | Keyboard + mouse, FOV, Graphics tab and upscalers |
-| M7 | Cheats, codes, overlay |
+| M7 | Cheats, codes, overlay; online play via the Python server (§7a) |
 | M8 | Uncapped frame rate fixes |
 | M9 | Release: other-GPU testing, AppImage polish, art-extraction setup |
 
