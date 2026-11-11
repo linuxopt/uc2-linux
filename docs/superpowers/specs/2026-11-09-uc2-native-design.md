@@ -286,6 +286,9 @@ Added 2026-11-11 at the user's request.
 - Cheats and codes are disabled whenever an online session is active, and are never sent
   to the server. Every player in a lobby must have the same game build (the server checks
   the XBE hash and the runtime version).
+- **Voice chat:** the runtime emulates an Xbox Communicator headset on the host
+  microphone and speakers (SDL3 audio, push-to-talk or open mic); the game's own voice
+  data travels inside its system-link packets, so the server needs nothing extra.
 - The server ships separately from the AppImage (`server/`, plain Python 3, no game data).
 - Milestone: after the game is playable (M4); developed and tested with two local runtimes.
 

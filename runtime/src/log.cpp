@@ -61,7 +61,15 @@ void log(const char *fmt, ...) {
   write_line(buf);
 }
 
-void fatal(int exit_code, const std::string &msg) {
+namespace {
+std::string (*g_fatal_context)() = nullptr;
+}
+
+void set_fatal_context(std::string (*fn)()) { g_fatal_context = fn; }
+
+void fatal(int exit_code, const std::string &message) {
+  std::string msg = message;
+  if (g_fatal_context) msg += g_fatal_context();
   // No lock: fatal may be reached while this thread already holds the log lock.
   write_line(msg.c_str());
   std::fprintf(stderr, "uc2-run: fatal: %s\n", msg.c_str());

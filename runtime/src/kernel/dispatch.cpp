@@ -1,4 +1,5 @@
 #include "kernel/dispatch.h"
+#include "cpu/indirect.h"
 
 #include <atomic>
 #include <cstdio>
@@ -8,6 +9,25 @@
 #include "cpu/fpu_guard.h"
 
 namespace uc2rt {
+namespace {
+// The kernel export this thread is running and its guest return address, for
+// fatal reports (nested calls restore the outer one).
+thread_local const char *tl_call_name = nullptr;
+thread_local uint32_t tl_call_ret = 0;
+struct CallScope {
+  const char *prev_name;
+  uint32_t prev_ret;
+  CallScope(const char *n, uint32_t r) : prev_name(tl_call_name), prev_ret(tl_call_ret) {
+    tl_call_name = n;
+    tl_call_ret = r;
+  }
+  ~CallScope() {
+    tl_call_name = prev_name;
+    tl_call_ret = prev_ret;
+  }
+};
+}  // namespace
+
 namespace kernel {
 namespace {
 
@@ -102,6 +122,7 @@ void call(GuestContext &c, uint32_t ord) {
   FpuGuard guard;
   const uint32_t esp = c.r[ESP];
   const uint32_t ret = M32(esp);
+  CallScope scope{e->name, ret};
   const KArgs args{c.r[ECX], c.r[EDX], esp + 4, e->conv};
   const uint64_t r = h(c, args);
   uint32_t pop = 4;
@@ -114,6 +135,20 @@ void call(GuestContext &c, uint32_t ord) {
 }
 
 }  // namespace kernel
+
+namespace {
+std::string call_context() {
+  if (!tl_call_name) return {};
+  const UC2FuncEntry *f = find_func_containing(tl_call_ret);
+  char buf[160];
+  std::snprintf(buf, sizeof buf, " [in %s, called from guest 0x%08x in f_%08x]", tl_call_name, tl_call_ret,
+                f ? f->addr : 0u);
+  return buf;
+}
+struct ContextInstaller {
+  ContextInstaller() { set_fatal_context(call_context); }
+} g_context_installer;
+}  // namespace
 
 void fatal_unimplemented_export(uint32_t ord, const char *name) {
   const kernel::ExportInfo *e = kernel::find_export(ord);

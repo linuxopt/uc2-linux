@@ -19,4 +19,8 @@ UC2RT_API void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // `exit_code` (no atexit handlers, no unwinding).
 [[noreturn]] UC2RT_API void fatal(int exit_code, const std::string &msg);
 
+// Context appended to every fatal message (e.g. the guest caller of the kernel
+// export being run); nullptr for none.
+UC2RT_API void set_fatal_context(std::string (*fn)());
+
 }  // namespace uc2rt

@@ -1,0 +1,175 @@
+#include "boot.h"
+
+#include <dlfcn.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include <uc2rt/guest.h>
+#include <uc2rt/uc2fs.h>
+
+#include "config.h"
+#include "cpu/indirect.h"
+#include "cpu/thread.h"
+#include "fs/vfs.h"
+#include "game.h"
+#include "kernel/dispatch.h"
+#include "mem/guest_memory.h"
+#include "mem/xbe_loader.h"
+
+namespace uc2rt::boot {
+namespace {
+
+// ---- crash handler (async-signal-safe: snprintf into a stack buffer + write) --
+
+volatile sig_atomic_t g_in_handler = 0;
+
+void say(const char *s) { (void)!::write(2, s, std::strlen(s)); }
+
+void on_fault(int sig, siginfo_t *si, void *uctx) {
+  if (g_in_handler) {
+    say("uc2-run: fault while reporting a fault\n");
+    ::_exit(75);
+  }
+  g_in_handler = 1;
+  auto *uc = static_cast<ucontext_t *>(uctx);
+  const uintptr_t pc = uintptr_t(uc->uc_mcontext.gregs[REG_RIP]);
+  const uintptr_t addr = uintptr_t(si->si_addr);
+  char buf[512];
+  const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" : "SIGFPE";
+  Dl_info di{};
+  const char *fn = (dladdr(reinterpret_cast<void *>(pc), &di) && di.dli_sname) ? di.dli_sname : "?";
+  const char *obj = di.dli_fname ? di.dli_fname : "?";
+  const bool guest_addr = uc2_mem && addr >= uintptr_t(uc2_mem) && addr < uintptr_t(uc2_mem) + (uint64_t(1) << 32);
+  if (guest_addr)
+    std::snprintf(buf, sizeof buf, "uc2-run: %s: guest access fault at VA 0x%08x in %s (+0x%lx) [%s]\n", name,
+                  unsigned(addr - uintptr_t(uc2_mem)), fn, (unsigned long)(pc - uintptr_t(di.dli_saddr)), obj);
+  else
+    std::snprintf(buf, sizeof buf, "uc2-run: %s: runtime fault at host address %p in %s (+0x%lx) [%s]\n", name,
+                  reinterpret_cast<void *>(addr), fn, (unsigned long)(pc - uintptr_t(di.dli_saddr)), obj);
+  say(buf);
+  if (GuestThread *t = thread::current()) {
+    const GuestContext &c = t->ctx;
+    std::snprintf(buf, sizeof buf,
+                  "  guest thread %u: eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x "
+                  "eip=%08x\n",
+                  t->id, c.r[EAX], c.r[ECX], c.r[EDX], c.r[EBX], c.r[ESP], c.r[EBP], c.r[ESI], c.r[EDI], c.eip);
+    say(buf);
+    // Return addresses on the guest stack near ESP (lifted calls push them).
+    say("  guest stack:");
+    for (uint32_t i = 0; i < 16; i++) {
+      const uint32_t sp = c.r[ESP] + 4 * i;
+      if (sp + 4 < sp) break;
+      std::snprintf(buf, sizeof buf, " %08x", *reinterpret_cast<const uint32_t *>(uc2_mem + sp));
+      say(buf);
+    }
+    say("\n");
+  }
+  ::_exit(74);
+}
+
+// The Xbox kernel's image starts at physical 0x10000 (VA 0x80010000). XAPI
+// reads its PE headers at start-up: it finds the last section, which must be
+// INIT, to compute a code-segment limit. The runtime has no kernel image, so
+// this page holds only a PE header describing an INIT section; it contains no
+// code. Must run before the XBE takes physical pages.
+void map_kernel_header(mem::PhysAlloc &phys) {
+  constexpr uint32_t KERNEL_PA = 0x10000;
+  if (phys.alloc(mem::PAGE_SIZE, KERNEL_PA, KERNEL_PA + mem::PAGE_SIZE, mem::PAGE_SIZE) != KERNEL_PA)
+    fatal(74, "cannot reserve the kernel image page at physical 0x10000");
+  uint8_t *h = uc2_mem + mem::KERNEL_WINDOW + KERNEL_PA;
+  std::memset(h, 0, mem::PAGE_SIZE);
+  auto put16 = [&](uint32_t off, uint16_t v) { std::memcpy(h + off, &v, 2); };
+  auto put32 = [&](uint32_t off, uint32_t v) { std::memcpy(h + off, &v, 4); };
+  h[0] = 'M';
+  h[1] = 'Z';
+  put32(0x3C, 0x80);                  // e_lfanew
+  std::memcpy(h + 0x80, "PE\0\0", 4);  // signature
+  put16(0x84, 0x014C);                // Machine: i386
+  put16(0x86, 1);                     // NumberOfSections
+  put16(0x94, 0xE0);                  // SizeOfOptionalHeader
+  put16(0x98, 0x010B);                // OptionalHeader.Magic (PE32)
+  put32(0x98 + 28, 0x80010000);       // ImageBase
+  const uint32_t sec = 0x98 + 0xE0;   // the section table
+  std::memcpy(h + sec, "INIT\0\0\0\0", 8);
+  put32(sec + 8, 0x3000);             // VirtualSize
+  put32(sec + 12, 0x30000);           // VirtualAddress (RVA)
+  put32(sec + 36, 0x60000020);        // code, execute, read
+  log("boot: kernel image header at 0x%08x (PE header only, last section INIT)", mem::KERNEL_WINDOW + KERNEL_PA);
+}
+
+}  // namespace
+
+void install_crash_handler() {
+  static char altstack[64 * 1024];
+  stack_t ss{};
+  ss.ss_sp = altstack;
+  ss.ss_size = sizeof altstack;
+  sigaltstack(&ss, nullptr);
+  struct sigaction sa{};
+  sa.sa_sigaction = on_fault;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&sa.sa_mask);
+  for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(s, &sa, nullptr);
+}
+
+int run(const Options &o) {
+  if (!mem::init()) return 74;
+  static mem::PhysAlloc phys;
+  static mem::VirtAlloc virt(phys);
+
+  char err[512];
+  Uc2Disc *disc = uc2fs_open(o.iso.c_str(), err, sizeof err);
+  if (!disc) {
+    std::fprintf(stderr, "uc2-run: cannot open the disc %s: %s\n", o.iso.c_str(), err);
+    return 2;
+  }
+  Uc2Xbe *xbe = uc2xbe_load(disc, err, sizeof err);
+  if (!xbe) {
+    std::fprintf(stderr, "uc2-run: cannot read default.xbe: %s\n", err);
+    return 2;
+  }
+  Uc2XbeInfo info{};
+  uc2xbe_info(xbe, &info);
+
+  GameLib game;
+  std::string gerr;
+  if (!game_open(o.game, game, gerr)) {
+    std::fprintf(stderr, "uc2-run: %s\n", gerr.c_str());
+    return 2;
+  }
+  set_func_table(static_cast<const UC2FuncEntry *>(game.func_table), game.func_count);
+
+  map_kernel_header(phys);
+  const uint32_t end = mem::load_xbe(xbe, phys);
+  virt.adopt(info.base, end - info.base);  // keep VirtAlloc away from the image
+  kernel::init(phys);
+  thread::init(phys, virt);
+  kernel::init_thunks(xbe);
+  fs::init(disc, config().data_dir);
+  log("boot: xbe base=0x%x entry=0x%x image end=0x%x stack=0x%x, %u functions", info.base, info.entry, end,
+      info.stack_commit, game.func_count);
+
+  static Uc2XbeTls tls{};
+  const bool has_tls = uc2xbe_tls(xbe, &tls) == 0;
+  ThreadParams p;
+  p.stack_size = info.stack_commit;
+  p.tls_template = has_tls ? &tls : nullptr;
+  p.start_routine = info.entry;
+  p.start_context = 0;
+  GuestThread *main_thread = thread::create(p);
+  if (!main_thread) {
+    std::fprintf(stderr, "uc2-run: cannot create the main guest thread\n");
+    return 74;
+  }
+  // The XBE's entry thread starts the game's main thread and ends; the game
+  // runs until its last thread ends (or a kernel export ends the run).
+  thread::wait_all_guest_threads();
+  log("boot: every guest thread has ended: treated as a return to the dashboard");
+  return 0;
+}
+
+}  // namespace uc2rt::boot

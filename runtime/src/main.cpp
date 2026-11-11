@@ -1,10 +1,11 @@
-// uc2-run: runs the recompiled game. Task 1 implements --info only.
+// uc2-run: runs the recompiled game (or, with --info, describes it).
 #include <cstdio>
 #include <cstring>
 #include <string>
 
 #include <uc2rt/guest.h>
 
+#include "boot.h"
 #include "config.h"
 #include "game.h"
 #include "log.h"
@@ -68,9 +69,22 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (!a.stop_at.empty()) {
+    if (a.stop_at != "display-mode") {
+      std::fprintf(stderr, "uc2-run: unknown --stop-at '%s' (expected display-mode)\n", a.stop_at.c_str());
+      return 2;
+    }
+    uc2rt::config().stop_at_display_mode = true;
+  }
+
   if (!a.info) {
-    std::fprintf(stderr, "uc2-run: running the game is not implemented yet (Task 9)\n");
-    return 2;
+    if (a.iso.empty() || a.game.empty()) {
+      std::fprintf(stderr, "uc2-run: running the game needs --iso PATH and --game PATH\n");
+      usage(stderr);
+      return 2;
+    }
+    uc2rt::boot::install_crash_handler();
+    return uc2rt::boot::run({a.iso, a.game});
   }
   if (a.game.empty()) {
     std::fprintf(stderr, "uc2-run: --info needs --game PATH\n");

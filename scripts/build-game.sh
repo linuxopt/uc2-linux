@@ -33,7 +33,12 @@ xrecomp="$root/target/release/xrecomp"
 # 3. Lift. xrecomp exits 3 when some instructions are unimplemented (it still
 # writes its output); under `set -e` that aborts this script loudly here.
 rm -rf -- "$out/gen" "$out/obj"
-"$xrecomp" lift "$iso" -o "$out/gen" --check-ret
+# Entry points the runtime found at run time (indirect calls the discovery
+# missed): UC2_HINTS, default <data dir>/build/hints.txt.
+hints="${UC2_HINTS:-${XDG_DATA_HOME:-$HOME/.local/share}/uc2-native/build/hints.txt}"
+hint_args=()
+[[ -f "$hints" ]] && hint_args=(--hints "$hints")
+"$xrecomp" lift "$iso" -o "$out/gen" --check-ret "${hint_args[@]}"
 
 # 4. Compile the shards in parallel with the single-sourced flags.
 mapfile -t flags < "$out/gen/cflags.txt"

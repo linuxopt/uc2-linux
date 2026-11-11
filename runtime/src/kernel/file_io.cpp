@@ -33,6 +33,10 @@
 using namespace uc2rt;
 using namespace uc2rt::kernel;
 
+namespace uc2rt::kernel {
+uint32_t pool_alloc(uint32_t bytes);
+}
+
 namespace {
 
 // Access rights, dispositions, options, Information values.
@@ -770,11 +774,55 @@ UC2_KERNEL(IoBuildSynchronousFsdRequest) { unsupported("IoBuildSynchronousFsdReq
 UC2_KERNEL(IoSynchronousFsdRequest) { unsupported("IoSynchronousFsdRequest", a[0]); }
 UC2_KERNEL(IofCallDriver) { unsupported("IofCallDriver", 0); }
 UC2_KERNEL(IofCompleteRequest) { unsupported("IofCompleteRequest", 0); }
-UC2_KERNEL(IoCreateDevice) { unsupported("IoCreateDevice", 0); }
 UC2_KERNEL(IoInvalidDeviceRequest) { unsupported("IoInvalidDeviceRequest", 0); }
 UC2_KERNEL(IoStartNextPacket) { unsupported("IoStartNextPacket", 0); }
 UC2_KERNEL(IoStartPacket) { unsupported("IoStartPacket", 0); }
 UC2_KERNEL(IoMarkIrpMustComplete) { unsupported("IoMarkIrpMustComplete", 0); }
+
+// IoCreateDevice(PDRIVER_OBJECT DriverObject, ULONG DeviceExtensionSize, POBJECT_STRING DeviceName,
+//   DEVICE_TYPE DeviceType, BOOLEAN Exclusive, OUT PDEVICE_OBJECT *DeviceObject)
+// Drivers linked into the title (XAPI's memory-unit driver creates \Device\MU_0-7)
+// create their device objects at start-up. The object is built in guest
+// memory with the Xbox DEVICE_OBJECT layout (nxdk, MSVC i386). No I/O is ever
+// routed to it: the runtime has no such hardware, so the devices stay idle.
+UC2_KERNEL(IoCreateDevice) {
+  constexpr uint32_t SIZE = 0x4C;  // sizeof(DEVICE_OBJECT)
+  static std::map<std::string, uint32_t> &names = *new std::map<std::string, uint32_t>;
+  const std::string name = ostring(a[2]);
+  const std::string key = fs::fold(fs::normalize(name));
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!name.empty() && names.count(key)) return STATUS_OBJECT_NAME_COLLISION;
+  }
+  const uint32_t ext = (a[1] + 7u) & ~7u;
+  const uint32_t dev = pool_alloc(SIZE + ext);
+  if (!dev) return STATUS_INSUFFICIENT_RESOURCES;
+  M16(dev + 0x00) = 3;                       // Type: IO_TYPE_DEVICE
+  M16(dev + 0x02) = SIZE;                    // Size
+  M32(dev + 0x08) = a[0];                    // DriverObject
+  M32(dev + 0x0C) = dev;                     // MountedOrSelfDevice
+  M32(dev + 0x14) = 0x80u | ((a[4] & 0xFF) ? 0x8u : 0u);  // DO_DEVICE_INITIALIZING | DO_EXCLUSIVE
+  M32(dev + 0x18) = ext ? dev + SIZE : 0;    // DeviceExtension
+  uc2_mem[dev + 0x1C] = uint8_t(a[3]);       // DeviceType
+  uc2_mem[dev + 0x1E] = 1;                   // StackSize
+  M16(dev + 0x28) = 0x14;                    // DeviceQueue.Type: IO_TYPE_DEVICE_QUEUE
+  M16(dev + 0x2A) = 0x10;                    // DeviceQueue.Size
+  M32(dev + 0x2C) = dev + 0x2C;              // DeviceQueue.DeviceListHead (empty)
+  M32(dev + 0x30) = dev + 0x2C;
+  uc2_mem[dev + 0x38] = EventSynchronizationObject;  // DeviceLock: signalled sync event
+  uc2_mem[dev + 0x3A] = 4;
+  M32(dev + 0x3C) = 1;
+  M32(dev + 0x40) = dev + 0x40;
+  M32(dev + 0x44) = dev + 0x40;
+  if (!name.empty()) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    names[key] = dev;
+  }
+  M32(a[5]) = dev;
+  log("IoCreateDevice(%s, type 0x%x, extension %u) -> 0x%08x", name.empty() ? "(unnamed)" : name.c_str(), a[3],
+      a[1], dev);
+  return STATUS_SUCCESS;
+}
 
 // FscSetCacheSize(PFN_COUNT NumberOfCachePages): the runtime has no file
 // cache of its own (the host caches), so any size is accepted.

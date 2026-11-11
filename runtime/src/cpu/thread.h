@@ -235,6 +235,11 @@ UC2RT_API GuestThread *create(const ThreadParams &p);
 // The calling guest thread, or nullptr.
 UC2RT_API GuestThread *current();
 
+// Blocks until every guest thread (runtime threads excluded) has ended: the
+// game is over when its last thread ends.
+UC2RT_API void wait_all_guest_threads();
+UC2RT_API uint32_t live_guest_threads();
+
 // Host-side wait for a thread to terminate; false on timeout (ns < 0: forever).
 UC2RT_API bool wait_terminated(GuestThread *t, int64_t timeout_ns);
 

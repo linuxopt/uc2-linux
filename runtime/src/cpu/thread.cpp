@@ -42,6 +42,9 @@ mem::PhysAlloc *g_phys = nullptr;
 mem::VirtAlloc *g_virt = nullptr;
 
 std::mutex g_mu;  // the registry below and the thread ids
+// Guest threads (not runtime threads such as the DPC thread) still running:
+// the game runs until this reaches 0 (boot waits on it as a futex word).
+std::atomic<uint32_t> g_live{0};
 std::map<uint32_t, GuestThread *> g_by_kthread;
 uint32_t g_next_id = 4;
 
@@ -90,6 +93,8 @@ void finish(GuestThread *t) {
   tl_thread = nullptr;
   t->terminated.store(1, std::memory_order_seq_cst);
   futex(&t->terminated, FUTEX_WAKE_PRIVATE, INT_MAX);
+  if (!t->params.host_routine && g_live.fetch_sub(1, std::memory_order_seq_cst) == 1)
+    futex(&g_live, FUTEX_WAKE_PRIVATE, INT_MAX);
 }
 
 void run_guest(GuestThread *t) {
@@ -247,9 +252,11 @@ GuestThread *create(const ThreadParams &p) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   // The new thread starts with every signal unblocked except what the
   // creator blocks; SIGRTMIN+1 is handled per thread through its own timer.
+  if (!p.host_routine) g_live.fetch_add(1, std::memory_order_seq_cst);
   const int rc = pthread_create(&t->host, &attr, trampoline, t);
   pthread_attr_destroy(&attr);
   if (rc != 0) {
+    if (!p.host_routine) g_live.fetch_sub(1, std::memory_order_seq_cst);
     log("pthread_create for a guest thread failed: %s", std::strerror(rc));
     {
       std::lock_guard<std::mutex> lk(g_mu);
@@ -264,6 +271,13 @@ GuestThread *create(const ThreadParams &p) {
 }
 
 GuestThread *current() { return tl_thread; }
+
+void wait_all_guest_threads() {
+  for (uint32_t n; (n = g_live.load(std::memory_order_seq_cst)) != 0;)
+    futex(&g_live, FUTEX_WAIT_PRIVATE, n);
+}
+
+uint32_t live_guest_threads() { return g_live.load(std::memory_order_seq_cst); }
 
 bool wait_terminated(GuestThread *t, int64_t timeout_ns) {
   timespec deadline{};

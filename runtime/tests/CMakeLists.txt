@@ -84,7 +84,7 @@ add_test(NAME uc2_run_rejects_missing_abi_symbol
 add_test(NAME uc2_run_info COMMAND uc2-run --game $<TARGET_FILE:fake_game> --info)
 set_tests_properties(uc2_run_info PROPERTIES
     PASS_REGULAR_EXPRESSION "^functions=2 abi=${UC2_ABI}\n")
-add_test(NAME uc2_run_not_implemented COMMAND uc2-run --game $<TARGET_FILE:fake_game>)
-set_tests_properties(uc2_run_not_implemented PROPERTIES
-    PASS_REGULAR_EXPRESSION "not implemented yet \\(Task 9\\)")
+add_test(NAME uc2_run_needs_iso COMMAND uc2-run --game $<TARGET_FILE:fake_game>)
+set_tests_properties(uc2_run_needs_iso PROPERTIES
+    PASS_REGULAR_EXPRESSION "needs --iso PATH and --game PATH")
 add_test(NAME uc2_run_bad_game COMMAND sh -c "$<TARGET_FILE:uc2-run> --game /nonexistent/x.so --info; [ $? -eq 2 ]")
