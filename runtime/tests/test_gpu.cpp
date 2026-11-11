@@ -1,0 +1,114 @@
+// The renderer's translators: texture swizzling, vertex programs and the
+// pixel pipeline to GLSL (checked by compiling with shaderc).
+#include <shaderc/shaderc.h>
+
+#include <catch2/catch_test_macros.hpp>
+#include <string>
+
+#include "gpu/kelvin.h"
+#include "gpu/psh.h"
+#include "gpu/texture.h"
+#include "gpu/vsh.h"
+
+using namespace uc2rt::gpu;
+
+namespace {
+
+bool compiles(const std::string &src, shaderc_shader_kind kind, std::string *error) {
+  shaderc_compiler_t c = shaderc_compiler_initialize();
+  shaderc_compile_options_t o = shaderc_compile_options_initialize();
+  shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+  shaderc_compilation_result_t r = shaderc_compile_into_spv(c, src.data(), src.size(), kind, "t", "main", o);
+  const bool ok = shaderc_result_get_compilation_status(r) == shaderc_compilation_status_success;
+  if (!ok) *error = shaderc_result_get_error_message(r);
+  shaderc_result_release(r);
+  shaderc_compile_options_release(o);
+  shaderc_compiler_release(c);
+  return ok;
+}
+
+// One instruction from its fields (dword, bit, width, value) list.
+void put(uint32_t *in, uint32_t dword, uint32_t bit, uint32_t width, uint32_t v) {
+  in[dword] = (in[dword] & ~(((1u << width) - 1) << bit)) | (v << bit);
+}
+
+}  // namespace
+
+TEST_CASE("swizzle_index interleaves x and y, then the longer side") {
+  // Square: x in even bits, y in odd bits.
+  CHECK(texture::swizzle_index(1, 0, 4, 4) == 1);
+  CHECK(texture::swizzle_index(0, 1, 4, 4) == 2);
+  CHECK(texture::swizzle_index(3, 3, 4, 4) == 15);
+  CHECK(texture::swizzle_index(2, 1, 4, 4) == 6);
+  // 8 x 2: one y bit, then x continues.
+  CHECK(texture::swizzle_index(0, 1, 8, 2) == 2);
+  CHECK(texture::swizzle_index(2, 0, 8, 2) == 4);
+  CHECK(texture::swizzle_index(4, 0, 8, 2) == 8);
+  CHECK(texture::swizzle_index(7, 1, 8, 2) == 15);
+}
+
+TEST_CASE("a vertex program becomes compilable GLSL") {
+  uint32_t prog[VSH_SLOTS * 4] = {};
+  // dp4 oPos.x, v0, c2: MAC DP4, A = v0 (mux V), B = c2 (mux C), output o0.x.
+  uint32_t *in = prog;
+  put(in, 1, 21, 4, 7);           // MAC = DP4
+  put(in, 1, 13, 8, 2);           // CONST = 2
+  put(in, 1, 9, 4, 0);            // V = 0
+  put(in, 1, 0, 8, 0x1B);         // A swizzle xyzw
+  put(in, 2, 26, 2, 2);           // A mux = V
+  put(in, 2, 17, 8, 0x1B);        // B swizzle xyzw
+  put(in, 2, 11, 2, 3);           // B mux = C
+  put(in, 3, 12, 4, 8);           // output mask x
+  put(in, 3, 11, 1, 1);           // to an output register
+  put(in, 3, 3, 8, 0);            // oPos
+  // rcc r1.x, c[0].w (ILU) paired with mov r0, v3 (MAC), and final.
+  in = prog + 4;
+  put(in, 1, 25, 3, 3);           // ILU = RCC
+  put(in, 1, 21, 4, 1);           // MAC = MOV
+  put(in, 1, 9, 4, 3);            // V = 3
+  put(in, 1, 0, 8, 0x1B);
+  put(in, 2, 26, 2, 2);           // A = v3
+  put(in, 2, 2, 8, 0xFF);         // C swizzle wwww
+  put(in, 3, 28, 2, 3);           // C mux = C
+  put(in, 3, 24, 4, 0xF);         // MAC mask xyzw
+  put(in, 3, 16, 4, 8);           // ILU mask x
+  put(in, 3, 0, 1, 1);            // final
+  uint64_t h = 0;
+  const std::string glsl = vsh::to_glsl(prog, 0, &h);
+  REQUIRE(!glsl.empty());
+  CHECK(glsl.find("R[1].x = ilu.x") != std::string::npos);  // paired ILU writes r1
+  CHECK(glsl.find("R[0].xyzw = mac.xyzw") != std::string::npos);
+  std::string err;
+  CHECK(compiles(glsl, shaderc_vertex_shader, &err));
+  INFO(err);
+}
+
+TEST_CASE("a program without a final instruction is rejected") {
+  uint32_t prog[VSH_SLOTS * 4] = {};
+  uint64_t h = 0;
+  CHECK(vsh::to_glsl(prog, VSH_SLOTS - 1, &h).empty());
+}
+
+TEST_CASE("register combiners become compilable GLSL") {
+  KelvinState s;
+  using namespace nv097;
+  // One stage: r0.rgb = t0 * v0 ; r0.a = t0.a * v0.a ; final: r0, alpha test.
+  s.reg[COMBINER_CONTROL >> 2] = 1;
+  s.reg[COMBINER_COLOR_ICW >> 2] = (0x08u << 24) | (0x04u << 16);
+  s.reg[COMBINER_COLOR_OCW >> 2] = 0x0Cu << 4;
+  s.reg[COMBINER_ALPHA_ICW >> 2] = (0x18u << 24) | (0x14u << 16);
+  s.reg[COMBINER_ALPHA_OCW >> 2] = 0x0Cu << 4;
+  s.reg[COMBINER_SPEC_FOG_CW0 >> 2] = 0x0C;            // D = r0
+  s.reg[COMBINER_SPEC_FOG_CW1 >> 2] = 0x1Cu << 8;      // G = r0.a
+  s.reg[ALPHA_TEST_ENABLE >> 2] = 1;
+  s.reg[ALPHA_FUNC >> 2] = 0x206;
+  s.reg[SHADER_STAGE_PROGRAM >> 2] = 1;                // stage 0: 2D
+  const psh::TexKind kinds[4] = {psh::TexKind::Tex2D, psh::TexKind::None, psh::TexKind::Cube, psh::TexKind::Rect};
+  const psh::Key k = psh::make_key(s, kinds);
+  const std::string glsl = psh::to_glsl(k);
+  std::string err;
+  CHECK(compiles(glsl, shaderc_fragment_shader, &err));
+  INFO(err);
+  CHECK(glsl.find("discard") != std::string::npos);
+  CHECK(psh::hash(k) == psh::hash(psh::make_key(s, kinds)));
+}

@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <string>
 
+#include <vulkan/vulkan.h>
+
 #include "log.h"
 
 namespace uc2rt::display {
@@ -29,6 +31,25 @@ UC2RT_API void game_size(uint32_t *width, uint32_t *height);
 // Shows a frame filled with one colour (D3DCOLOR, 0xAARRGGBB): the first
 // renderer, until draws are translated.
 UC2RT_API void present_clear(uint32_t argb);
+
+// The Vulkan objects the renderer shares (nullptr when headless).
+struct VkContext {
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice phys = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueue queue = VK_NULL_HANDLE;
+  uint32_t qfamily = 0;
+  bool depth_clamp = false;
+  bool bc = false;  // BC1-3 (DXT) textures
+};
+UC2RT_API const VkContext *vulkan();
+
+// Shows a finished frame: `image` (TRANSFER_SRC_OPTIMAL by the time `cmd`'s
+// earlier commands ran, `w` x `h`) is scaled into the window keeping the
+// game's aspect. `cmd` is still recording; this appends the blit, ends and
+// submits it signalling `done`, and presents. False when nothing could be
+// shown (the commands are submitted all the same).
+UC2RT_API bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence done);
 
 // Frames shown so far.
 UC2RT_API uint64_t frames();

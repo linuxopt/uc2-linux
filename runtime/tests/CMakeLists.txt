@@ -88,3 +88,10 @@ add_test(NAME uc2_run_needs_iso COMMAND uc2-run --game $<TARGET_FILE:fake_game>)
 set_tests_properties(uc2_run_needs_iso PROPERTIES
     PASS_REGULAR_EXPRESSION "needs --iso PATH and --game PATH")
 add_test(NAME uc2_run_bad_game COMMAND sh -c "$<TARGET_FILE:uc2-run> --game /nonexistent/x.so --info; [ $? -eq 2 ]")
+
+# The renderer's translators (texture swizzle, vertex programs, combiners).
+add_executable(test_gpu test_gpu.cpp ${UC2RT_SOURCES_ABS})
+target_include_directories(test_gpu PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_gpu PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+uc2_warnings(test_gpu)
+add_test(NAME test_gpu COMMAND test_gpu)

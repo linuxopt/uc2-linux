@@ -3,12 +3,33 @@
 Facts about the reference disc's XBE (sha1 `1f6e3417…`) that the Direct3D
 replacement builds on. Addresses and call counts only; no game code.
 
-## Decision (2026-11-11)
+## Decision (2026-11-11, revised)
 
-Replace Direct3D at the API level ("HLE"), with a small decoder for the GPU
-commands the game writes itself. Chosen by the user for performance and
-smoothness: replaced functions map straight to Vulkan, and the runtime knows
-when textures and render targets change instead of re-hashing guest memory.
+First choice was to replace Direct3D at the API level. Replacing
+`CreateDevice` left Direct3D's internal state uninitialised (crash in
+0x383a80), so the user switched to the hybrid: Direct3D's own code runs
+unchanged; the runtime models the hardware it talks to (GPU interrupts,
+PFIFO/PGRAPH registers, the push buffer) and translates the NV2A commands to
+Vulkan. A few hot functions may still be HLE-hooked later for speed.
+
+## Renderer (runtime/src/gpu)
+
+- `pfifo.cpp`: push-buffer front-end (jumps, calls, NOP traps that stall
+  until Direct3D's interrupt handler resumes PGRAPH); subchannel 0 is Kelvin.
+- `kelvin.cpp`: last value of every method, vertex-program and constant
+  memory, draw assembly. `SET_VIEWPORT_SCALE`/`OFFSET` (0x0af0/0x0a20) are
+  transform constants 58/59, read by Direct3D's screen-space epilogue.
+- `vsh.cpp`: vertex microcode to GLSL; the epilogue's screen-space position
+  is turned back into clip space.
+- `psh.cpp`: texture stages, register combiners, final combiner, alpha test.
+- `texture.cpp`: unswizzle and format conversion; DXT stays BC1-3.
+- `vk_render.cpp`: render targets per surface address, pipelines, textures,
+  presents the surface bound at FLIP_STALL.
+- A menu frame: ~44 draws, mostly 16-bit indexed, vertex programs only (no
+  fixed-function), 4 texture stages, 2 clears.
+- Diagnostics: `UC2_DUMP_FRAMES=n,...` (+ `UC2_DUMP_DIR`) writes frames as
+  PPM; `UC2_GPU_HIST=1` method histograms; `UC2_GPU_DUMP_VSH=1`,
+  `UC2_GPU_DUMP_DRAW=1`, `UC2_GPU_FLAT/RAW/FULLSCREEN=1` isolate stages.
 
 ## The library
 

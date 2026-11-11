@@ -67,7 +67,8 @@ set(UC2RT_SOURCES
     src/cpu/ports.cpp src/cpu/fpstate.cpp src/fs/paths.cpp src/fs/vfs.cpp src/kernel/file_io.cpp
     src/kernel/mm.cpp src/kernel/rtl.cpp src/kernel/hal.cpp src/kernel/xc_crypto.cpp src/boot.cpp src/hw/mmio.cpp src/hle/registry.cpp
   src/hle/movies.cpp src/hle/xapi.cpp src/hle/dsound.cpp
-    src/gpu/display.cpp src/gpu/pfifo.cpp)
+    src/gpu/display.cpp src/gpu/pfifo.cpp src/gpu/kelvin.cpp src/gpu/vsh.cpp src/gpu/psh.cpp
+    src/gpu/texture.cpp src/gpu/vk_render.cpp)
 set(UC2RT_SOURCES_ABS "")
 foreach(f ${UC2RT_SOURCES})
   list(APPEND UC2RT_SOURCES_ABS ${CMAKE_CURRENT_SOURCE_DIR}/${f})
@@ -78,8 +79,10 @@ target_include_directories(uc2rt PUBLIC include PRIVATE src)
 # the runtime sources directly link uc2rt_deps too.
 find_package(SDL3 REQUIRED CONFIG)
 find_package(Vulkan REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
 add_library(uc2rt_deps INTERFACE)
-target_link_libraries(uc2rt_deps INTERFACE SDL3::SDL3 Vulkan::Vulkan)
+target_link_libraries(uc2rt_deps INTERFACE SDL3::SDL3 Vulkan::Vulkan PkgConfig::SHADERC)
 target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod uc2rt_deps ${CMAKE_DL_LIBS})
 # Keep the Rust staticlib's symbols internal; only the hooks and UC2RT_API are exported.
 target_link_options(uc2rt PRIVATE -Wl,--exclude-libs,ALL)

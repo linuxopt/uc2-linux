@@ -45,6 +45,7 @@ bool g_headless = true;
 std::atomic<bool> g_resized{false};
 std::atomic<uint64_t> g_frames{0};
 uint32_t g_game_w = 640, g_game_h = 480;
+VkContext g_ctx;
 
 bool fail(const char *what) {
   log("display: %s; running headless", what);
@@ -143,7 +144,7 @@ bool init_vulkan() {
   if (!exts) return fail("no Vulkan instance extensions for this window system");
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.pApplicationName = "Unreal Championship 2 (uc2-native)";
-  app.apiVersion = VK_API_VERSION_1_1;
+  app.apiVersion = VK_API_VERSION_1_3;
   VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ici.pApplicationInfo = &app;
   ici.enabledExtensionCount = next;
@@ -157,14 +158,35 @@ bool init_vulkan() {
   qci.queueFamilyIndex = g_vk.qfamily;
   qci.queueCount = 1;
   qci.pQueuePriorities = &prio;
-  const char *dext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  // The renderer's needs: dynamic rendering (1.3), push descriptors, BC
+  // (DXT) textures, depth clamp (the Xbox does not clip at the near plane).
+  const char *dext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+  VkPhysicalDeviceFeatures have{};
+  vkGetPhysicalDeviceFeatures(g_vk.phys, &have);
+  VkPhysicalDeviceFeatures want{};
+  want.textureCompressionBC = have.textureCompressionBC;
+  want.depthClamp = have.depthClamp;
+  want.fillModeNonSolid = have.fillModeNonSolid;
+  want.samplerAnisotropy = have.samplerAnisotropy;
+  g_ctx.depth_clamp = have.depthClamp;
+  g_ctx.bc = have.textureCompressionBC;
+  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  f13.dynamicRendering = VK_TRUE;
+  VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
+  f2.features = want;
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.pNext = &f2;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = 1;
+  dci.enabledExtensionCount = 2;
   dci.ppEnabledExtensionNames = dext;
   if (vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.device) != VK_SUCCESS) return fail("vkCreateDevice failed");
   vkGetDeviceQueue(g_vk.device, g_vk.qfamily, 0, &g_vk.queue);
+  g_ctx.instance = g_vk.instance;
+  g_ctx.phys = g_vk.phys;
+  g_ctx.device = g_vk.device;
+  g_ctx.queue = g_vk.queue;
+  g_ctx.qfamily = g_vk.qfamily;
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   pci.queueFamilyIndex = g_vk.qfamily;
@@ -180,6 +202,19 @@ bool init_vulkan() {
   vkCreateFence(g_vk.device, &fci, nullptr, &g_vk.fence);
   if (!create_swapchain()) return fail("cannot create the swapchain");
   return true;
+}
+
+void barrier_on(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags src,
+                VkAccessFlags dst, VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.srcAccessMask = src;
+  b.dstAccessMask = dst;
+  b.oldLayout = from;
+  b.newLayout = to;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.image = img;
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
 void barrier(VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
@@ -291,6 +326,79 @@ void present_clear(uint32_t argb) {
   pi.pImageIndices = &idx;
   r = vkQueuePresentKHR(g_vk.queue, &pi);
   if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) g_resized = true;
+}
+
+const VkContext *vulkan() { return g_headless ? nullptr : &g_ctx; }
+
+bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence done) {
+  g_frames.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto submit_only = [&] {
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    vkQueueSubmit(g_vk.queue, 1, &si, done);
+    return false;
+  };
+  if (g_resized.exchange(false)) {
+    vkDeviceWaitIdle(g_vk.device);
+    if (!create_swapchain()) return submit_only();
+  }
+  uint32_t idx = 0;
+  VkResult r = vkAcquireNextImageKHR(g_vk.device, g_vk.swapchain, UINT64_MAX, g_vk.acquired, VK_NULL_HANDLE, &idx);
+  if (r == VK_ERROR_OUT_OF_DATE_KHR || r < 0) {
+    g_resized = true;
+    return submit_only();
+  }
+  VkImage dst = g_vk.images[idx];
+  barrier_on(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+             VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+  VkClearColorValue black{};
+  VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+  barrier_on(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+             VK_PIPELINE_STAGE_TRANSFER_BIT);
+  // Letterboxed to the window, keeping the game's 4:3 picture.
+  const double aspect = double(g_game_w) / double(g_game_h);
+  const uint32_t ww = g_vk.extent.width, wh = g_vk.extent.height;
+  uint32_t bw = ww, bh = uint32_t(ww / aspect);
+  if (bh > wh) {
+    bh = wh;
+    bw = uint32_t(wh * aspect);
+  }
+  const int32_t bx = int32_t((ww - bw) / 2), by = int32_t((wh - bh) / 2);
+  VkImageBlit blit{};
+  blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  blit.srcOffsets[1] = {int32_t(w), int32_t(h), 1};
+  blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  blit.dstOffsets[0] = {bx, by, 0};
+  blit.dstOffsets[1] = {bx + int32_t(bw), by + int32_t(bh), 1};
+  vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                 &blit, VK_FILTER_LINEAR);
+  barrier_on(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+             VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+  vkEndCommandBuffer(cmd);
+  const VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.waitSemaphoreCount = 1;
+  si.pWaitSemaphores = &g_vk.acquired;
+  si.pWaitDstStageMask = &wait;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  si.signalSemaphoreCount = 1;
+  si.pSignalSemaphores = &g_vk.rendered[idx];
+  vkQueueSubmit(g_vk.queue, 1, &si, done);
+  VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  pi.waitSemaphoreCount = 1;
+  pi.pWaitSemaphores = &g_vk.rendered[idx];
+  pi.swapchainCount = 1;
+  pi.pSwapchains = &g_vk.swapchain;
+  pi.pImageIndices = &idx;
+  r = vkQueuePresentKHR(g_vk.queue, &pi);
+  if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) g_resized = true;
+  return true;
 }
 
 uint64_t frames() { return g_frames.load(std::memory_order_relaxed); }
