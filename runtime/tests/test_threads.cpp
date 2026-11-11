@@ -577,9 +577,18 @@ TEST_CASE("unknown_port", "[cpu]") {
   REQUIRE(r.err.find("port 0x1234") != std::string::npos);
   REQUIRE(r.err.find("size 4") != std::string::npos);
   REQUIRE(r.err.find("in f_00011110") != std::string::npos);  // the function containing 0x11234
-  Child o = run_child([&] { uc2_port_out(&c, 0x00011234u, 0x80C0, 1); });
+  Child o = run_child([&] { uc2_port_out(&c, 0x00011234u, 0x80C4, 1); });
   REQUIRE(o.exited_with(77));
-  REQUIRE(o.err.find("port 0x80c0") != std::string::npos);
+  REQUIRE(o.err.find("port 0x80c4") != std::string::npos);
+}
+
+TEST_CASE("pm_port_latch", "[cpu]") {  // MCPX PM 0x80C0: D3D writes it and reads it back
+  GuestContext c = scratch_ctx();
+  c.r[EAX] = 0x5A;
+  uc2_port_out(&c, 0x00011234u, 0x80C0, 1);
+  c.r[EAX] = 0xFFFFFF00u;
+  uc2_port_in(&c, 0x00011234u, 0x80C0, 1);
+  REQUIRE(c.r[EAX] == 0xFFFFFF5Au);
 }
 
 TEST_CASE("cpu_traps_fatal", "[cpu]") {

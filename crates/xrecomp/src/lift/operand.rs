@@ -183,7 +183,8 @@ pub fn write(i: &Instruction, op: u32, bits: u32, expr: &str) -> Option<String> 
             }
             reg_write(r, expr)
         }
-        OpKind::Memory => Some(format!("M{bits}({}) = {expr};", ea(i)?)),
+        // UC2_ST* also tells the runtime about stores to hardware registers.
+        OpKind::Memory => Some(format!("UC2_ST{bits}({}, {expr});", ea(i)?)),
         _ => None,
     }
 }

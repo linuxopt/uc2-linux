@@ -92,6 +92,10 @@ void leave_runtime(SchedState *s);
 // quantum with others waiting, yields if preemptible, else sets pending_yield.
 // Also honours an earlier pending_yield that has become preemptible.
 UC2RT_API void safepoint(GuestContext *c);
+// A function run at every safepoint and kernel call of the token holder
+// (hw::tick); nullptr for none.
+UC2RT_API void set_tick_hook(void (*fn)());
+void run_tick_hook();
 
 // Installs the SIGRTMIN+1 handler (idempotent).
 void install_handler();

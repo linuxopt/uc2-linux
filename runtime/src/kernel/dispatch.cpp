@@ -1,5 +1,7 @@
+#include <cstdlib>
 #include "kernel/dispatch.h"
 #include "cpu/indirect.h"
+#include "cpu/token.h"
 
 #include <atomic>
 #include <cstdio>
@@ -119,6 +121,7 @@ void call(GuestContext &c, uint32_t ord) {
   KHandler h = handler_for(ord);
   if (e->is_data || !h) fatal_unimplemented_export(ord, e->name);
 
+  token::run_tick_hook();
   FpuGuard guard;
   const uint32_t esp = c.r[ESP];
   const uint32_t ret = M32(esp);
@@ -132,6 +135,18 @@ void call(GuestContext &c, uint32_t ord) {
   c.r[EDX] = uint32_t(r >> 32);
   c.r[ESP] = esp + pop;
   c.eip = ret;
+  // UC2_TRACE_KERNEL=1: every kernel call with its first arguments and result.
+  static const bool trace = [] {
+    const char *v = std::getenv("UC2_TRACE_KERNEL");
+    return v && *v && *v != '0';
+  }();
+  if (trace) {
+    const uint32_t n = e->nargs < 4 ? e->nargs : 4;
+    char argbuf[64] = "";
+    for (uint32_t i = 0, o = 0; i < n; i++)
+      o += uint32_t(std::snprintf(argbuf + o, sizeof argbuf - o, i ? ", %x" : "%x", args[i]));
+    log("k %s(%s%s) = 0x%x  [from 0x%08x]", e->name, argbuf, e->nargs > 4 ? ", ..." : "", uint32_t(r), ret);
+  }
 }
 
 }  // namespace kernel

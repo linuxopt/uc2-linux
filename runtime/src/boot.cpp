@@ -5,6 +5,9 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 
@@ -16,6 +19,7 @@
 #include "cpu/thread.h"
 #include "fs/vfs.h"
 #include "game.h"
+#include "hw/mmio.h"
 #include "kernel/dispatch.h"
 #include "mem/guest_memory.h"
 #include "mem/xbe_loader.h"
@@ -101,6 +105,62 @@ void map_kernel_header(mem::PhysAlloc &phys) {
   log("boot: kernel image header at 0x%08x (PE header only, last section INIT)", mem::KERNEL_WINDOW + KERNEL_PA);
 }
 
+
+// ---- thread dump (UC2_DUMP_AFTER=seconds): each guest thread reports where it is --
+
+void on_dump(int, siginfo_t *, void *uctx) {
+  auto *uc = static_cast<ucontext_t *>(uctx);
+  const uintptr_t pc = uintptr_t(uc->uc_mcontext.gregs[REG_RIP]);
+  Dl_info di{};
+  const char *fn = (dladdr(reinterpret_cast<void *>(pc), &di) && di.dli_sname) ? di.dli_sname : "?";
+  char buf[400];
+  GuestThread *t = thread::current();
+  if (t) {
+    const GuestContext &c = t->ctx;
+    std::snprintf(buf, sizeof buf,
+                  "dump: guest thread %u in %s (+0x%lx); last kernel return eip=%08x esp=%08x eax=%08x ecx=%08x "
+                  "edx=%08x stack: %08x %08x %08x %08x\n",
+                  t->id, fn, (unsigned long)(pc - uintptr_t(di.dli_saddr)), c.eip, c.r[ESP], c.r[EAX], c.r[ECX],
+                  c.r[EDX], *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP]),
+                  *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP] + 4),
+                  *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP] + 8),
+                  *reinterpret_cast<uint32_t *>(uc2_mem + c.r[ESP] + 12));
+  } else {
+    std::snprintf(buf, sizeof buf, "dump: host thread in %s\n", fn);
+  }
+  say(buf);
+}
+
+void start_dump_timer() {
+  const char *v = std::getenv("UC2_DUMP_AFTER");
+  if (!v || !*v) return;
+  const int secs = std::atoi(v);
+  struct sigaction sa{};
+  sa.sa_sigaction = on_dump;
+  sa.sa_flags = SA_SIGINFO | SA_RESTART;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGRTMIN + 2, &sa, nullptr);
+  std::thread([secs] {
+    for (int round = 0; round < 3; round++) {
+      std::this_thread::sleep_for(std::chrono::seconds(round ? 1 : secs));
+      say("dump: ---\n");
+      // UC2_DUMP_MEM=addr:count prints `count` guest dwords from `addr` (hex).
+      if (const char *m = std::getenv("UC2_DUMP_MEM")) {
+        unsigned long addr = std::strtoul(m, nullptr, 16), n = 8;
+        if (const char *c = std::strchr(m, ':')) n = std::strtoul(c + 1, nullptr, 10);
+        char line[64];
+        for (unsigned long i = 0; i < n && i < 64; i++) {
+          std::snprintf(line, sizeof line, "dump: mem %08lx = %08x\n", addr + 4 * i,
+                        *reinterpret_cast<uint32_t *>(uc2_mem + uint32_t(addr + 4 * i)));
+          say(line);
+        }
+      }
+      for (auto &[t, h] : thread::all_threads()) pthread_kill(h, SIGRTMIN + 2);
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+  }).detach();
+}
+
 }  // namespace
 
 void install_crash_handler() {
@@ -150,6 +210,7 @@ int run(const Options &o) {
   thread::init(phys, virt);
   kernel::init_thunks(xbe);
   fs::init(disc, config().data_dir);
+  hw::init();
   log("boot: xbe base=0x%x entry=0x%x image end=0x%x stack=0x%x, %u functions", info.base, info.entry, end,
       info.stack_commit, game.func_count);
 
@@ -160,6 +221,7 @@ int run(const Options &o) {
   p.tls_template = has_tls ? &tls : nullptr;
   p.start_routine = info.entry;
   p.start_context = 0;
+  start_dump_timer();
   GuestThread *main_thread = thread::create(p);
   if (!main_thread) {
     std::fprintf(stderr, "uc2-run: cannot create the main guest thread\n");

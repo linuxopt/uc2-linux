@@ -272,6 +272,14 @@ GuestThread *create(const ThreadParams &p) {
 
 GuestThread *current() { return tl_thread; }
 
+std::vector<std::pair<GuestThread *, pthread_t>> all_threads() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  std::vector<std::pair<GuestThread *, pthread_t>> out;
+  for (auto &[kt, t] : g_by_kthread)
+    if (!t->terminated.load()) out.emplace_back(t, t->host);
+  return out;
+}
+
 void wait_all_guest_threads() {
   for (uint32_t n; (n = g_live.load(std::memory_order_seq_cst)) != 0;)
     futex(&g_live, FUTEX_WAIT_PRIVATE, n);

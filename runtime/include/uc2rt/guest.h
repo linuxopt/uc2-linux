@@ -8,7 +8,7 @@
  * writes the version its output was generated for into report.json
  * (`abi_version`, from the Rust constant xrecomp::UC2RT_ABI_VERSION, which
  * a test keeps equal to this). */
-#define UC2RT_ABI_VERSION 3
+#define UC2RT_ABI_VERSION 4
 
 #include <stdint.h>
 #include <string.h>
@@ -67,6 +67,21 @@ typedef double   uc2_f64u __attribute__((aligned(1), may_alias));
 #define M16(a)  (*(uc2_u16u *)(uc2_mem + (uint32_t)(a)))
 #define M32(a)  (*(uc2_u32u *)(uc2_mem + (uint32_t)(a)))
 #define M64(a)  (*(uc2_u64u *)(uc2_mem + (uint32_t)(a)))
+
+/* Stores from lifted instructions: the store, then the MMIO hook for the
+ * hardware range (0xFD000000 and up: NV2A, APU, AC'97, USB, NIC, flash). */
+#define UC2_MMIO_BASE 0xFD000000u
+#define UC2_ST_(bits, ty, a, v)                                                      \
+  do {                                                                               \
+    uint32_t uc2_sa_ = (uint32_t)(a);                                                \
+    ty uc2_sv_ = (ty)(v);                                                            \
+    M##bits(uc2_sa_) = uc2_sv_;                                                      \
+    if (__builtin_expect(uc2_sa_ >= UC2_MMIO_BASE, 0))                               \
+      uc2_mmio_write(uc2_sa_, (uint32_t)uc2_sv_, (bits) / 8);                         \
+  } while (0)
+#define UC2_ST8(a, v)  UC2_ST_(8, uint8_t, a, v)
+#define UC2_ST16(a, v) UC2_ST_(16, uint16_t, a, v)
+#define UC2_ST32(a, v) UC2_ST_(32, uint32_t, a, v)
 #define MF32(a) (*(uc2_f32u *)(uc2_mem + (uint32_t)(a)))
 #define MF64(a) (*(uc2_f64u *)(uc2_mem + (uint32_t)(a)))
 
@@ -639,6 +654,10 @@ void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on);
 /* A preemption safepoint: ctx->preempt was set. The runtime clears it and
  * may switch to another guest thread before returning. (ABI 3) */
 void uc2_safepoint(GuestContext *c);
+/* A store to the hardware range (>= UC2_MMIO_BASE) happened: `size` bytes of
+ * `value` were written to `addr`. The runtime's device models react here
+ * (registers the hardware changes on write). Called after the store. */
+void uc2_mmio_write(uint32_t addr, uint32_t value, int size);
 
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;

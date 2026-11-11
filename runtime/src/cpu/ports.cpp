@@ -2,9 +2,10 @@
 // is added with its evidence (call site and what the value means), and every
 // other access ends the run (exit 77) naming the port, size and function.
 //
-// Known sites in the reference disc (lift census), still unhandled:
-// - 0x388c98 `out dx,al`
-// - 0x38d1cd `in al,dx` with DX = 0x80C0
+// Known sites in the reference disc (lift census):
+// - 0x388c98 `out dx,al` and 0x38d1cd `in al,dx`, DX = 0x80C0: the MCPX
+//   power-management I/O block at 0x8000 (+0xC0); D3D's device creation
+//   writes it and reads it back. Modelled as a latch.
 #include <cstdio>
 #include <array>
 
@@ -14,8 +15,15 @@
 namespace uc2rt::cpu {
 namespace {
 
+// MCPX PM register 0x80C0: a byte the runtime stores and returns.
+uint8_t g_pm_c0 = 0;
+uint32_t pm_c0_in(int) { return g_pm_c0; }
+void pm_c0_out(int, uint32_t v) { g_pm_c0 = uint8_t(v); }
+
 // {port, sizes, in, out, "evidence"}; grow the array size with each entry.
-constexpr std::array<Port, 0> kPorts{};
+constexpr std::array<Port, 1> kPorts{{
+    {0x80C0, 1, pm_c0_in, pm_c0_out, "D3D device creation: out at 0x388c98, in at 0x38d1cd (MCPX PM +0xC0)"},
+}};
 
 const Port *find(uint16_t port, int size) {
   for (const Port &p : kPorts)

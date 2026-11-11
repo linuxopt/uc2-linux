@@ -12,6 +12,7 @@
 //   uc2_hle, uc2_set_if (here)
 // uc2_safepoint (ABI 3) is the exception: it is the poll itself, and yields
 // directly (token::safepoint) without a scope.
+#include "hw/mmio.h"
 #include <uc2rt/guest.h>
 
 #include <cstdio>
@@ -175,3 +176,6 @@ void uc2_set_if(GuestContext *c, uint32_t, uint32_t on) {
 }
 
 void uc2_safepoint(GuestContext *c) { token::safepoint(c); }
+
+// A guest store to the hardware range: the device models react to it.
+extern "C" void uc2_mmio_write(uint32_t addr, uint32_t value, int size) { uc2rt::hw::on_write(addr, value, size); }

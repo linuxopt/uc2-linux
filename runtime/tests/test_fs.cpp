@@ -193,6 +193,18 @@ TEST_CASE("normalize: every spelling reaches the same disc file") {
   CHECK(open_read("\\??\\Q:\\x", &h) == PATH_NOT_FOUND);
 }
 
+TEST_CASE("dos_devices_root: XAPI's RootDirectory -3 means \\??\\") {
+  reset();
+  uint32_t h;
+  const uint32_t st = hk32(O_NtOpenFile, {g_data + HOUT, GENERIC_READ | SYNCHRONIZE, attrs("D:\\System\\Default.ini", 0xFFFFFFFD),
+                                          g_data + IOSB, 1, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT});
+  REQUIRE(st == ST_OK);
+  h = M32(g_data + HOUT);
+  REQUIRE(read(h, 256) == ST_OK);
+  CHECK(buf(info()) == kIni);
+  hk32(O_NtClose, {h});
+}
+
 TEST_CASE("override_wins: the override layer shadows disc files") {
   reset();
   sfs::create_directories(data_dir() + "/override/SYSTEM");

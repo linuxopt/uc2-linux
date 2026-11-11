@@ -139,6 +139,7 @@
 // wakes its waiters), frees
 // the guest stack, releases the token and returns.
 #pragma once
+#include <vector>
 #include <pthread.h>
 #include <setjmp.h>
 
@@ -256,6 +257,9 @@ UC2RT_API GuestThread *from_handle(uint32_t h);
 constexpr uint32_t CURRENT_THREAD_HANDLE = 0xFFFFFFFEu;
 // The thread whose KTHREAD is at guest address `kthread`, or nullptr.
 UC2RT_API GuestThread *from_kthread(uint32_t kthread);
+
+// The host thread ids of every live guest thread, for diagnostics.
+UC2RT_API std::vector<std::pair<GuestThread *, pthread_t>> all_threads();
 
 // Guest address of the runtime-owned flat GDT (which = 0) or IDT (which = 1)
 // and its limit, for sgdt/sidt.

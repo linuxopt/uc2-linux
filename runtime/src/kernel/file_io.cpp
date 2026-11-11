@@ -170,7 +170,13 @@ uint32_t attr_path(uint32_t oa, std::string *out) {
   if (!oa) return STATUS_INVALID_PARAMETER;
   std::string name = ostring(M32(oa + objattr::ObjectName));
   const uint32_t root = M32(oa + objattr::RootDirectory);
-  if (root) {
+  // XAPI's pseudo-handles for object directories: ObDosDevicesDirectory()
+  // (-3, \??\, the drive letters) and ObWin32NamedObjectsDirectory() (-4).
+  if (root == 0xFFFFFFFDu) {
+    name = "\\??\\" + name;
+  } else if (root == 0xFFFFFFFCu) {
+    name = "\\BaseNamedObjects\\" + name;
+  } else if (root) {
     std::lock_guard<std::mutex> lk(g_mu);
     FileRef r(root);
     if (r.status != STATUS_SUCCESS) return r.status;

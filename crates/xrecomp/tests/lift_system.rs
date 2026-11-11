@@ -221,7 +221,7 @@ fn fs_operands_add_fs_base() {
         "{c}"
     );
     assert!(
-        c.contains("M32((uint32_t)(ctx->fs_base + 0x8u)) = ctx->r[ECX];"),
+        c.contains("UC2_ST32((uint32_t)(ctx->fs_base + 0x8u), ctx->r[ECX]);"),
         "{c}"
     );
     // A string source honours its segment override.

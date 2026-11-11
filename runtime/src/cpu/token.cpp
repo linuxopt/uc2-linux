@@ -165,8 +165,17 @@ void leave_runtime(SchedState *s) {
   s->in_runtime.store(0, std::memory_order_relaxed);
 }
 
+namespace {
+void (*g_tick_hook)() = nullptr;
+}
+void set_tick_hook(void (*fn)()) { g_tick_hook = fn; }
+void run_tick_hook() {
+  if (g_tick_hook) g_tick_hook();
+}
+
 void safepoint(GuestContext *c) {
   c->preempt = 0;
+  run_tick_hook();
   SchedState *s = tl_sched;
   if (!s || !s->holds.load(std::memory_order_relaxed)) return;
   if (s->pending_yield.load(std::memory_order_relaxed) && preemptible(s)) {

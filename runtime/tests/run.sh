@@ -37,7 +37,7 @@ ctest --test-dir "$cmake_build" --output-on-failure -j"$(nproc)"
 dsyms="$(nm -D --defined-only "$cmake_build/libuc2rt.so")"
 for h in uc2_mem uc2_call_indirect uc2_jump_indirect uc2_kernel_call uc2_unimpl uc2_privileged \
          uc2_port_in uc2_port_out uc2_store_table uc2_interrupt uc2_cpuid uc2_rdtsc \
-         uc2_ret_mismatch uc2_hle uc2_set_if uc2_safepoint; do
+         uc2_ret_mismatch uc2_hle uc2_set_if uc2_safepoint uc2_mmio_write; do
   grep -qE " [TB] $h$" <<<"$dsyms" || { echo "hook $h not exported with C linkage from libuc2rt.so" >&2; echo "FAIL"; exit 1; }
 done
 if grep -qE '_Z.*uc2_|uc2fs_|uc2xbe_|rust_' <<<"$dsyms"; then

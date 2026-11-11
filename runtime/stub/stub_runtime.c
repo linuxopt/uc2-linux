@@ -51,6 +51,12 @@ void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on) {
   (void)c; (void)addr; (void)on;
 }
 /* Safepoint: nothing preempts under the stub (ctx->preempt stays 0). */
+void uc2_mmio_write(uint32_t addr, uint32_t value, int size) {
+  (void)addr;
+  (void)value;
+  (void)size;
+}
+
 void uc2_safepoint(GuestContext *c) {
   c->preempt = 0;
 }
