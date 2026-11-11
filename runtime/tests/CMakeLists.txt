@@ -52,6 +52,13 @@ set_source_files_properties(sync_guest.c PROPERTIES
 uc2_warnings(test_sync)
 add_test(NAME test_sync COMMAND test_sync)
 
+# NT file system over the disc, the override layer and the save drives (Task 6).
+add_executable(test_fs test_fs.cpp ${UC2RT_SOURCES_ABS})
+target_include_directories(test_fs PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_fs PRIVATE uc2fs_ffi_test Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+uc2_warnings(test_fs)
+add_test(NAME test_fs COMMAND test_fs)
+
 # uc2-run --info against a two-function stand-in for the generated game.
 add_library(fake_game SHARED fake_game.c)
 target_link_libraries(fake_game PRIVATE uc2rt)

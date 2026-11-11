@@ -69,6 +69,16 @@ constexpr uint32_t STATUS_SUCCESS = 0, STATUS_ABANDONED = 0x80, STATUS_USER_APC 
                    STATUS_OBJECT_NAME_COLLISION = 0xC0000035u, STATUS_MUTANT_NOT_OWNED = 0xC0000046u,
                    STATUS_SEMAPHORE_LIMIT_EXCEEDED = 0xC0000047u,
                    STATUS_INSUFFICIENT_RESOURCES = 0xC000009Au;
+// File-system statuses (Task 6).
+constexpr uint32_t STATUS_BUFFER_OVERFLOW = 0x80000005u, STATUS_NO_MORE_FILES = 0x80000006u,
+                   STATUS_INVALID_INFO_CLASS = 0xC0000003u, STATUS_INFO_LENGTH_MISMATCH = 0xC0000004u,
+                   STATUS_NO_SUCH_FILE = 0xC000000Fu, STATUS_INVALID_DEVICE_REQUEST = 0xC0000010u,
+                   STATUS_END_OF_FILE = 0xC0000011u, STATUS_ACCESS_DENIED = 0xC0000022u,
+                   STATUS_BUFFER_TOO_SMALL = 0xC0000023u, STATUS_OBJECT_NAME_INVALID = 0xC0000033u,
+                   STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034u, STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003Au,
+                   STATUS_DISK_FULL = 0xC000007Fu, STATUS_FILE_IS_A_DIRECTORY = 0xC00000BAu,
+                   STATUS_DIRECTORY_NOT_EMPTY = 0xC0000101u, STATUS_NOT_A_DIRECTORY = 0xC0000103u,
+                   STATUS_CANNOT_DELETE = 0xC0000121u;
 
 // ---- KOBJECTS (DISPATCHER_HEADER.Type) --------------------------------------
 constexpr uint8_t EventNotificationObject = 0, EventSynchronizationObject = 1, MutantObject = 2,
@@ -186,7 +196,12 @@ void thread_terminated(GuestThread &t);
 
 // ---- Objects and handles (handles.cpp) ------------------------------------------
 
-enum class ObKind : uint8_t { Event, Semaphore, Mutant, Timer, Thread };
+enum class ObKind : uint8_t { Event, Semaphore, Mutant, Timer, Thread, File, SymLink };
+
+// Called (handle-table lock held) when a runtime-created object of kind `k` is
+// freed, before its slot is cleared; it must not call back into the object
+// manager. File objects use it to close their host state.
+void set_delete_hook(ObKind k, void (*fn)(uint32_t va));
 
 // Guest VA of the type-object data export of `k` (ExEventObjectType, ...),
 // 0 when the XBE does not import it.

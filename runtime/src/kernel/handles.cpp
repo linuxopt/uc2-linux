@@ -53,6 +53,8 @@ uint32_t type_ordinal(ObKind k) {
     case ObKind::Semaphore: return 30;  // ExSemaphoreObjectType
     case ObKind::Timer: return 31;      // ExTimerObjectType
     case ObKind::Thread: return 259;    // PsThreadObjectType
+    case ObKind::File: return 71;       // IoFileObjectType
+    case ObKind::SymLink: return 0;     // ObSymbolicLinkObjectType is not imported
   }
   return 0;
 }
@@ -76,9 +78,12 @@ uint32_t alloc_slot() {
   return s;
 }
 
+void (*g_delete_hooks[8])(uint32_t) = {};
+
 void maybe_delete(std::map<uint32_t, Obj>::iterator it) {
   Obj &o = it->second;
   if (o.refs || !o.owned) return;
+  if (auto hook = g_delete_hooks[size_t(o.kind)]) hook(it->first);
   if (!o.name.empty()) g_names.erase(o.name);
   const uint32_t slot = it->first - objhdr::BODY;
   std::memset(uc2_mem + slot, 0, SLOT);
@@ -114,7 +119,12 @@ uint32_t current_thread_object() {
 
 }  // namespace
 
-uint32_t type_object(ObKind k) { return kdata_va(type_ordinal(k)); }
+uint32_t type_object(ObKind k) {
+  const uint32_t ord = type_ordinal(k);
+  return ord ? kdata_va(ord) : 0;
+}
+
+void set_delete_hook(ObKind k, void (*fn)(uint32_t va)) { g_delete_hooks[size_t(k)] = fn; }
 
 uint32_t ob_create(ObKind k, uint32_t body_size, const std::string &name, bool *existing) {
   if (body_size > SLOT - objhdr::BODY) fatal(74, "kernel object body larger than its slot");

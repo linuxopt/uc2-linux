@@ -64,7 +64,7 @@ set(UC2RT_SOURCES
     src/kernel/dispatch.cpp src/kernel/data_exports.cpp src/kernel/objects.cpp src/kernel/wait.cpp
     src/kernel/dpc.cpp src/kernel/handles.cpp src/kernel/critsec.cpp src/cpu/indirect.cpp
     src/cpu/token.cpp src/cpu/thread.cpp src/cpu/irql.cpp src/cpu/time.cpp src/cpu/cpuid.cpp
-    src/cpu/ports.cpp src/cpu/fpstate.cpp)
+    src/cpu/ports.cpp src/cpu/fpstate.cpp src/fs/paths.cpp src/fs/vfs.cpp src/kernel/file_io.cpp)
 set(UC2RT_SOURCES_ABS "")
 foreach(f ${UC2RT_SOURCES})
   list(APPEND UC2RT_SOURCES_ABS ${CMAKE_CURRENT_SOURCE_DIR}/${f})
