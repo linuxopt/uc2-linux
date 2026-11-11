@@ -66,6 +66,7 @@ ApplicationWindow {
         MainPage {
             blurSource: backdrop
             gameTitle: win.identity.title || ""
+            logoSource: artLogo
         }
     }
 }

@@ -1,4 +1,9 @@
+#include <QDir>
+#include <QFileInfo>
 #include <QFont>
+#include <QIcon>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -16,12 +21,25 @@ int main(int argc, char *argv[]) {
     app.setFont(font);
     QQuickStyle::setStyle("Basic");  // fully custom-styled controls
 
+    // User-supplied art (never shipped in the AppImage): the game logo at
+    // $XDG_DATA_HOME/uc2-native/art/icon.png becomes the window icon and the
+    // Play tab's logo when present.
+    const QString artDir =
+        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/uc2-native/art";
+    const QString logoPath = artDir + "/icon.png";
+    QString logoUrl;
+    if (QFileInfo::exists(logoPath)) {
+        app.setWindowIcon(QIcon(logoPath));
+        logoUrl = QUrl::fromLocalFile(logoPath).toString();
+    }
+
     Settings settings;
     GameIdentifier identifier;
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("settings", &settings);
     engine.rootContext()->setContextProperty("identifier", &identifier);
+    engine.rootContext()->setContextProperty("artLogo", logoUrl);
 
     const bool smoke = qEnvironmentVariableIntValue("UC2_LAUNCHER_SMOKE") != 0;
     QObject::connect(

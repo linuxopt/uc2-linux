@@ -7,6 +7,7 @@ Item {
     id: root
     property Item blurSource: null
     property string gameTitle: ""
+    property string logoSource: ""
     readonly property var tabs: ["Play", "Graphics", "Gameplay", "Controls", "Cheats", "Saves", "About"]
 
     Panel {
@@ -60,6 +61,7 @@ Item {
                         required property string modelData
                         required property int index
                         name: index === 0 && root.gameTitle !== "" ? root.gameTitle : modelData
+                        logo: index === 0 ? root.logoSource : ""
                     }
                 }
             }
