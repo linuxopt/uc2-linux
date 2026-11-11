@@ -12,6 +12,25 @@ ApplicationWindow {
     title: "UC2 Native Launcher"
     color: Theme.background
 
+    // Dark palette for the Basic-style controls.
+    palette.window: Theme.background
+    palette.windowText: Theme.text
+    palette.base: "#1b2029"
+    palette.alternateBase: "#222833"
+    palette.text: Theme.text
+    palette.button: "#262c38"
+    palette.buttonText: Theme.text
+    palette.highlight: Theme.accent
+    palette.highlightedText: "#101010"
+    palette.placeholderText: Theme.textDim
+    palette.mid: "#3a4150"
+    palette.dark: "#11141a"
+    palette.light: "#3a4150"
+    palette.midlight: "#2f3542"
+    palette.shadow: "#000000"
+    palette.toolTipBase: "#262c38"
+    palette.toolTipText: Theme.text
+
     // Result of the latest identification; {} until one completes.
     property var identity: ({})
     property bool busy: false

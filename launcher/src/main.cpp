@@ -10,6 +10,8 @@
 #include <QQuickStyle>
 
 #include "GameIdentifier.h"
+#include "GpuInfo.h"
+#include "SaveManager.h"
 #include "Settings.h"
 
 int main(int argc, char *argv[]) {
@@ -35,11 +37,15 @@ int main(int argc, char *argv[]) {
 
     Settings settings;
     GameIdentifier identifier;
+    GpuInfo gpuInfo;
+    SaveManager saveManager;
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("settings", &settings);
     engine.rootContext()->setContextProperty("identifier", &identifier);
     engine.rootContext()->setContextProperty("artLogo", logoUrl);
+    engine.rootContext()->setContextProperty("gpuInfo", &gpuInfo);
+    engine.rootContext()->setContextProperty("saveManager", &saveManager);
 
     const bool smoke = qEnvironmentVariableIntValue("UC2_LAUNCHER_SMOKE") != 0;
     QObject::connect(
