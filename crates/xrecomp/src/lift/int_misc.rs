@@ -247,7 +247,10 @@ pub(super) fn pushfd() -> Option<String> {
 /// values; bit 1 stays set.
 const POPFD_BITS: u32 = 0x0024_4CD5;
 
-pub(super) fn popfd() -> Option<String> {
+/// `popfd`. Xbox code runs in ring 0, where popfd also loads IF: the popped
+/// IF goes to the runtime (`uc2_set_if`), which keeps it in `eflags_rest`
+/// and gates preemption on it (cli/sti reach it through `uc2_privileged`).
+pub(super) fn popfd(i: &Instruction) -> Option<String> {
     let mut c = C::new();
     c.open("");
     c.line("uint32_t v = M32(ctx->r[ESP]);");
@@ -256,6 +259,7 @@ pub(super) fn popfd() -> Option<String> {
         "uc2_eflags_set(ctx, (v & {m:#x}u) | (uc2_eflags_get(ctx) & ~{m:#x}u));",
         m = POPFD_BITS
     ));
+    c.line(&format!("uc2_set_if(ctx, 0x{:08x}u, (v >> 9) & 1u);", i.ip32()));
     c.close();
     c.done()
 }

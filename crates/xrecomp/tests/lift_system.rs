@@ -399,3 +399,18 @@ int main(void) {
     assert!(run.status.success(), "{run:?}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "GenuineIntel\n");
 }
+
+#[test]
+fn popfd_if() {
+    // popfd keeps IF out of its uc2_eflags_set mask (R27) and reports the
+    // popped IF to the runtime, which gates preemption on it (Task 4).
+    let c = lift(|a| a.popfd());
+    assert!(c.contains("uc2_eflags_set(ctx, (v & 0x244cd5u)"), "{c}");
+    assert!(
+        c.contains(&format!("uc2_set_if(ctx, 0x{VA:08x}u, (v >> 9) & 1u);")),
+        "{c}"
+    );
+    // After the flags are written, so pushfd in between sees the other bits.
+    let set = c.find("uc2_eflags_set(").unwrap();
+    assert!(c.find("uc2_set_if(").unwrap() > set, "{c}");
+}

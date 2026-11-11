@@ -71,7 +71,7 @@ pub(super) fn lift(i: &Instruction, live: Flags) -> Option<String> {
         M::Pushad => misc::pushad(),
         M::Popad => misc::popad(),
         M::Pushfd => misc::pushfd(),
-        M::Popfd => misc::popfd(),
+        M::Popfd => misc::popfd(i),
         M::Leave => misc::leave(i),
         M::Enter => misc::enter(i),
         M::Xlatb => misc::xlatb(i),

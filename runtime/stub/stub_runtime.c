@@ -1,4 +1,5 @@
-/* M1 stub runtime: makes generated code link. Everything aborts except cpuid/rdtsc. */
+/* M1 stub runtime: makes generated code link. Everything aborts except cpuid/rdtsc
+ * and uc2_set_if. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,8 +44,11 @@ void uc2_ret_mismatch(GuestContext *c, uint32_t expected, uint32_t got) {
 void uc2_hle(GuestContext *c, uint32_t addr, const char *name) {
   (void)c; fprintf(stderr, "uc2_hle(addr=0x%08x, name=%s)\n", addr, name); die(__func__);
 }
+/* popfd's IF: a no-op here. The stub runs lifted code in ring 3 (compile
+ * checks, difftest's lifted runner), where popfd leaves IF unchanged, as the
+ * native reference does. The M2 runtime keeps IF (cpu/token.h). */
 void uc2_set_if(GuestContext *c, uint32_t addr, uint32_t on) {
-  (void)c; fprintf(stderr, "uc2_set_if(addr=0x%08x, on=%u)\n", addr, on); die(__func__);
+  (void)c; (void)addr; (void)on;
 }
 
 /* Pentium III: max leaf 2, "GenuineIntel", leaf 1 EAX=0x68A EDX=0x0383F9FF. */
