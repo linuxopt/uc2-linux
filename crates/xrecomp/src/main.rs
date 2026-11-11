@@ -154,17 +154,14 @@ fn lift(
             .trace = true;
     }
     let img = XbeImage::new(&x, &profile);
-    let p = xrecomp::discover::discover_excluding(
-        &img,
-        &profile.extra_entries,
-        &hints,
-        &profile.exclude_functions,
-    );
+    let (p, eh) =
+        xrecomp::eh::discover_with_eh(&img, &profile.extra_entries, &hints, &profile.exclude_functions);
     let cx = xrecomp::lift::LiftCtx {
         kernel_thunk: xrecomp::image::Image::kernel_thunk(&img),
         kernel_slots: xrecomp::lift::kernel_slots_from_xbe(&x),
         profile: Some(&profile),
         check_ret,
+        eh,
         ..Default::default()
     };
     let r = xrecomp::emit::emit(&p, &cx, out, shard).map_err(|e| e.to_string())?;

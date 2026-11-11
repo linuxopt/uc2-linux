@@ -282,7 +282,9 @@ UC2RT_API void descriptor_table(int which, uint32_t *base, uint16_t *limit);
 // runtime thread: a fresh one from c.fcw/c.mxcsr), and checks that it
 // returned to the marker with the arguments popped (fatal 78 if not).
 // Returns EAX. An unknown `fn` is an indirect miss (exit 71).
-UC2RT_API uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t> args);
+// either_conv: the callee may be stdcall or cdecl (exception handlers).
+UC2RT_API uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t> args,
+                              bool either_conv = false);
 // Return marker call_guest pushes (not code).
 constexpr uint32_t GUEST_CALL_RETURN = 0xFFFDF010u;
 

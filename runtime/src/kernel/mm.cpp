@@ -84,9 +84,20 @@ void remember_prot(uint32_t va, uint32_t bytes, uint32_t prot) {
   std::lock_guard<std::mutex> lk(g_mu);
   for (uint64_t a = va & ~(PAGE_SIZE - 1); a < uint64_t(va) + bytes; a += PAGE_SIZE) g_page_prot[uint32_t(a)] = prot;
 }
+// Drops the recorded protection of freed pages. Kernel-window pages that
+// MmSetAddressProtect made read-only or inaccessible get their read-write
+// mapping back: the physical pages go to the next allocation, which the
+// runtime zeroes.
 void forget_prot(uint32_t va, uint32_t bytes) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  g_page_prot.erase(g_page_prot.lower_bound(va & ~(PAGE_SIZE - 1)), g_page_prot.lower_bound(va + bytes));
+  std::vector<uint32_t> restore;
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto lo = g_page_prot.lower_bound(va & ~(PAGE_SIZE - 1)), hi = g_page_prot.lower_bound(va + bytes);
+    for (auto it = lo; it != hi; ++it)
+      if (it->first >= KERNEL_WINDOW && host_prot(it->second) != (PROT_READ | PROT_WRITE)) restore.push_back(it->first);
+    g_page_prot.erase(lo, hi);
+  }
+  for (uint32_t p : restore) mem::map(p, p - KERNEL_WINDOW, PAGE_SIZE, PROT_READ | PROT_WRITE);
 }
 
 uint32_t contiguous(uint32_t bytes, uint32_t lo, uint32_t hi_inclusive, uint32_t align, uint32_t prot) {

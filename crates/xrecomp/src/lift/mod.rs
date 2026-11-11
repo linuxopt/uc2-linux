@@ -71,6 +71,9 @@ pub struct LiftCtx<'a> {
     /// "call to unknown function" (direct calls and tail calls to targets
     /// that are not functions of the program), "kernel slot" and "halt".
     pub unimpl: RefCell<BTreeMap<String, u64>>,
+    /// Exception handling ([`crate::eh`]): the functions that get a landing,
+    /// and the continuations written to `functions.c`.
+    pub eh: crate::eh::EhInfo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -180,6 +183,9 @@ fn emit_function(
 
     let heads = loop_heads(f);
     let mut out = format!("void {name}(GuestContext *ctx) {{\n  (void)ctx;\n");
+    if cx.eh.landings.contains(&f.start) {
+        out.push_str(LANDING);
+    }
     for (b, body) in order.iter().zip(&bodies) {
         if targets.contains(&b.start) {
             let _ = writeln!(out, "L_{:08x}:;", b.start);
@@ -192,6 +198,11 @@ fn emit_function(
     out.push_str("}\n");
     Ok(out)
 }
+
+/// The landing of a function that installs an exception frame (ABI 5): a
+/// C++ exception continuation in this frame resumes here.
+pub const LANDING: &str = "  UC2Landing uc2_land;\n  uc2_land_push(ctx, &uc2_land);\n  \
+     if (setjmp(uc2_land.jb)) {\n    uc2_land_resume(ctx, &uc2_land);\n    return;\n  }\n";
 
 /// The preemption poll (R11b), emitted before the first instruction of the
 /// function entry and of every loop header (after its label, if any). The

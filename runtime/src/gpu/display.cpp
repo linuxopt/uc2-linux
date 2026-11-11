@@ -122,7 +122,17 @@ bool create_swapchain() {
   ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ci.preTransform = caps.currentTransform;
   ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-  ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // vsync; the Graphics tab chooses later
+  // Mailbox when the driver has it (vsynced, never throttles the producer),
+  // else FIFO. Either way acquire never waits (see acquire()).
+  ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+  {
+    uint32_t n = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, nullptr);
+    std::vector<VkPresentModeKHR> modes(n);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, modes.data());
+    for (VkPresentModeKHR m : modes)
+      if (m == VK_PRESENT_MODE_MAILBOX_KHR) ci.presentMode = m;
+  }
   ci.clipped = VK_TRUE;
   ci.oldSwapchain = g_vk.swapchain;
   VkSwapchainKHR sc;
@@ -289,6 +299,16 @@ void set_game_size(uint32_t width, uint32_t height) {
   log("display: the game renders at %ux%u", width, height);
 }
 
+// The next swapchain image, without waiting: the emulated GPU's flip must
+// never block on the host's display (a hidden or occluded window can hold
+// FIFO images for good). false: no image now; the frame is dropped.
+bool acquire(uint32_t *idx) {
+  const VkResult r = vkAcquireNextImageKHR(g_vk.device, g_vk.swapchain, 0, g_vk.acquired, VK_NULL_HANDLE, idx);
+  if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) return true;
+  if (r == VK_ERROR_OUT_OF_DATE_KHR || r < 0) g_resized = true;
+  return false;
+}
+
 void present_clear(uint32_t argb) {
   g_frames.fetch_add(1, std::memory_order_relaxed);
   if (g_headless) return;
@@ -299,11 +319,8 @@ void present_clear(uint32_t argb) {
   }
   vkWaitForFences(g_vk.device, 1, &g_vk.fence, VK_TRUE, UINT64_MAX);
   uint32_t idx = 0;
-  VkResult r = vkAcquireNextImageKHR(g_vk.device, g_vk.swapchain, UINT64_MAX, g_vk.acquired, VK_NULL_HANDLE, &idx);
-  if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-    g_resized = true;
-    return;
-  }
+  if (!acquire(&idx)) return;
+  VkResult r;
   vkResetFences(g_vk.device, 1, &g_vk.fence);
   vkResetCommandBuffer(g_vk.cmd, 0);
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -360,11 +377,8 @@ bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence
     if (!create_swapchain()) return submit_only();
   }
   uint32_t idx = 0;
-  VkResult r = vkAcquireNextImageKHR(g_vk.device, g_vk.swapchain, UINT64_MAX, g_vk.acquired, VK_NULL_HANDLE, &idx);
-  if (r == VK_ERROR_OUT_OF_DATE_KHR || r < 0) {
-    g_resized = true;
-    return submit_only();
-  }
+  if (!acquire(&idx)) return submit_only();
+  VkResult r;
   VkImage dst = g_vk.images[idx];
   barrier_on(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
              VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);

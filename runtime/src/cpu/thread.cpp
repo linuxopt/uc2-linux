@@ -1,6 +1,8 @@
 // Guest threads (see thread.h) and the thread kernel exports.
 #include "cpu/thread.h"
 
+#include "cpu/eh.h"
+
 #include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -77,10 +79,12 @@ void fill_tls(const GuestThread &t, const Uc2XbeTls &tls) {
 }
 
 void finish(GuestThread *t) {
+  if (t->params.host_routine) log("runtime thread (host routine) ended, status 0x%08x", uint32_t(t->exit_status));
   token::SchedState &s = t->sched;
   s.in_runtime.store(1, std::memory_order_relaxed);
   s.pending_yield.store(0, std::memory_order_relaxed);
   FpuGuard::reset_thread();
+  eh::reset_thread();
   host_fpu_defaults();
   // The thread holds the token here (it ran guest code or a handler).
   M8(t->ethread + kthread::HasTerminated) = 1;
@@ -364,8 +368,9 @@ void descriptor_table(int which, uint32_t *base, uint16_t *limit) {
 
 }  // namespace thread
 
-uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t> args) {
+uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t> args, bool either_conv) {
   const uint32_t esp = c.r[ESP];
+  const uint32_t cdecl_esp = esp - 4u * uint32_t(args.size());
   for (auto it = std::rbegin(args); it != std::rend(args); ++it) push(c, *it);
   push(c, GUEST_CALL_RETURN);
   const UC2FuncEntry *e = find_func(fn);
@@ -391,6 +396,8 @@ uint32_t call_guest(GuestContext &c, uint32_t fn, std::initializer_list<uint32_t
     g->set_saved_mxcsr(_mm_getcsr());
   }
   host_fpu_defaults();
+  // either_conv: a callee that leaves its arguments (cdecl) is fine too.
+  if (either_conv && c.eip == GUEST_CALL_RETURN && c.r[ESP] == cdecl_esp) c.r[ESP] = esp;
   if (c.eip != GUEST_CALL_RETURN || c.r[ESP] != esp) {
     char buf[200];
     std::snprintf(buf, sizeof buf,

@@ -13,6 +13,7 @@
 #include <mutex>
 
 #include "config.h"
+#include "cpu/eh.h"
 #include "cpu/token.h"
 #include "kernel/dispatch.h"
 
@@ -119,6 +120,8 @@ void uc2_call_indirect(GuestContext *c, uint32_t target) {
 }
 
 void uc2_jump_indirect(GuestContext *c, uint32_t target) {
+  // The end of a C++ exception dispatch: a jump into a frame further up.
+  if (uc2rt::eh::is_continuation(target)) uc2rt::eh::resume(c, target);
   // A tail jump: the caller's return address is on top of the stack, so a
   // sentinel target is the same kernel call as above.
   if (uc2_fn f = resolve(c, target, __builtin_return_address(0))) f(c);

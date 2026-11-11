@@ -62,7 +62,7 @@ set(UC2RT_SOURCES
     src/log.cpp src/config.cpp src/game.cpp src/hooks.cpp
     src/mem/guest_memory.cpp src/mem/phys_alloc.cpp src/mem/xbe_loader.cpp
     src/kernel/dispatch.cpp src/kernel/data_exports.cpp src/kernel/objects.cpp src/kernel/wait.cpp
-    src/kernel/dpc.cpp src/kernel/handles.cpp src/kernel/critsec.cpp src/cpu/indirect.cpp
+    src/kernel/dpc.cpp src/kernel/handles.cpp src/kernel/critsec.cpp src/cpu/indirect.cpp src/cpu/eh.cpp
     src/cpu/token.cpp src/cpu/thread.cpp src/cpu/irql.cpp src/cpu/time.cpp src/cpu/cpuid.cpp
     src/cpu/ports.cpp src/cpu/fpstate.cpp src/fs/paths.cpp src/fs/vfs.cpp src/kernel/file_io.cpp
     src/kernel/mm.cpp src/kernel/rtl.cpp src/kernel/hal.cpp src/kernel/xc_crypto.cpp src/boot.cpp src/hw/mmio.cpp src/hw/apu.cpp src/hw/ac97.cpp src/hle/registry.cpp
@@ -94,7 +94,7 @@ target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod uc2rt_deps ${CMAKE_DL_LIBS})
 target_link_options(uc2rt PRIVATE -Wl,--exclude-libs,ALL)
 uc2_warnings(uc2rt)
 # The hooks must be visible to the game library; keep C linkage from guest.h.
-set_source_files_properties(src/hooks.cpp src/cpu/indirect.cpp PROPERTIES COMPILE_OPTIONS -fvisibility=default)
+set_source_files_properties(src/hooks.cpp src/cpu/indirect.cpp src/cpu/eh.cpp PROPERTIES COMPILE_OPTIONS -fvisibility=default)
 
 add_executable(uc2-run src/main.cpp)
 target_link_libraries(uc2-run PRIVATE uc2rt)

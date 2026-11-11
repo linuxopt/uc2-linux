@@ -27,6 +27,10 @@ class FpuGuard {
   // Forgets the calling thread's guards: for a guest thread whose frames were
   // abandoned by thread_exit (R9).
   static void reset_thread() { slot() = nullptr; }
+  // Makes `g` the innermost guard again: for frames abandoned by a C++
+  // exception continuation (cpu/eh.cpp), whose guards never ran their
+  // destructors.
+  static void set_current(FpuGuard *g) { slot() = g; }
 
   // The saved guest x87 environment: the 28-byte fnstenv image (FCW at byte 0,
   // FSW at 4, tag word at 8). The destructor restores whatever is in it.

@@ -16,6 +16,7 @@
 #include <uc2rt/uc2fs.h>
 
 #include "config.h"
+#include "cpu/eh.h"
 #include "cpu/indirect.h"
 #include "cpu/thread.h"
 #include "fs/vfs.h"
@@ -236,6 +237,7 @@ int run(const Options &o) {
     return 2;
   }
   set_func_table(static_cast<const UC2FuncEntry *>(game.func_table), game.func_count);
+  eh::set_continuations(game.eh_continuations, game.eh_continuation_count);
 
   map_kernel_header(phys);
   const uint32_t end = mem::load_xbe(xbe, phys);

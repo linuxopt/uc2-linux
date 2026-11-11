@@ -8,8 +8,9 @@
  * writes the version its output was generated for into report.json
  * (`abi_version`, from the Rust constant xrecomp::UC2RT_ABI_VERSION, which
  * a test keeps equal to this). */
-#define UC2RT_ABI_VERSION 4
+#define UC2RT_ABI_VERSION 5
 
+#include <setjmp.h>
 #include <stdint.h>
 #include <string.h>
 #include <xmmintrin.h>
@@ -659,6 +660,30 @@ void uc2_safepoint(GuestContext *c);
  * (registers the hardware changes on write). Called after the store. */
 void uc2_mmio_write(uint32_t addr, uint32_t value, int size);
 
+/* ---- C++ exception continuations (ABI 5) ---------------------------------
+ * MSVC's exception dispatch ends with a jump to a continuation: code of a
+ * function further up the stack (after its catch block), entered with that
+ * function's ESP/EBP. Every lifted function that installs an exception
+ * frame (`mov fs:[0], esp`) opens with a landing:
+ *
+ *   UC2Landing uc2_land;
+ *   uc2_land_push(ctx, &uc2_land);
+ *   if (setjmp(uc2_land.jb)) { uc2_land_resume(ctx, &uc2_land); return; }
+ *
+ * When guest code jumps to a continuation (an address in
+ * uc2_eh_continuations), the runtime longjmps to the landing of the frame
+ * whose EBP the jump restored, abandoning the host frames below it; that
+ * frame then runs the continuation (lifted as a function of its own, which
+ * ends with the frame's `ret`) and returns as the function would have. */
+typedef struct UC2Landing {
+  jmp_buf jb;
+  uint32_t entry_esp;  /* guest ESP at the function's entry (its return address) */
+  uint32_t target;     /* the continuation, set by the runtime before the jump */
+  void *saved;         /* runtime state at the push (the thread's FPU guard) */
+} UC2Landing;
+void uc2_land_push(GuestContext *ctx, UC2Landing *l);
+void uc2_land_resume(GuestContext *ctx, UC2Landing *l);  /* runs l->target; tail position */
+
 typedef void (*uc2_fn)(GuestContext *);
 typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;
 
@@ -666,6 +691,10 @@ typedef struct { uint32_t addr; uc2_fn fn; } UC2FuncEntry;
  * (strictly ascending), and their number. */
 extern const UC2FuncEntry uc2_func_table[];
 extern const uint32_t uc2_func_count;
+/* Generated in functions.c (ABI 5): the continuation addresses of the
+ * program's catch blocks, sorted, and their number. */
+extern const uint32_t uc2_eh_continuations[];
+extern const uint32_t uc2_eh_continuation_count;
 
 /* ---- SSE/MMX helpers ------------------------------------------------------
  * SSE: every operation that depends on MXCSR (arithmetic, sqrt, rcp, rsqrt,

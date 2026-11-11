@@ -11,6 +11,7 @@
 
 #include "cpu/fpu_guard.h"
 #include "cpu/indirect.h"
+#include "mem/guest_memory.h"
 
 namespace uc2rt::hle {
 namespace {
@@ -20,8 +21,12 @@ std::map<std::string, Handler> &handlers() {
   return *m;
 }
 
-// @trace: at most this many entries per traced function reach the log.
-constexpr uint32_t TRACE_LIMIT = 40;
+// @trace: at most this many entries per traced function reach the log
+// (UC2_TRACE_LIMIT, default 40).
+const uint32_t TRACE_LIMIT = [] {
+  const char *v = std::getenv("UC2_TRACE_LIMIT");
+  return v ? uint32_t(std::strtoul(v, nullptr, 0)) : 40u;
+}();
 std::mutex &g_trace_mu = *new std::mutex;
 std::map<uint32_t, uint32_t> &g_trace_counts = *new std::map<uint32_t, uint32_t>;
 
@@ -32,6 +37,24 @@ bool trace_started() {
     return v ? uint64_t(std::atof(v) * 1e9) : 0ull;
   }();
   return !after_ns || clock::mono_ns() >= after_ns;
+}
+
+// The text at guest address va (8-bit or UTF-16), when it reads as at least
+// three printable characters; empty otherwise.
+std::string guest_text(uint32_t va) {
+  auto readable = [](uint32_t a) { return a >= mem::USER_LO && mem::va_to_pa(a) != mem::UNMAPPED; };
+  if (!readable(va)) return {};
+  std::string out;
+  const bool wide = readable(va + 1) && uc2_mem[va] && !uc2_mem[va + 1];
+  const uint32_t step = wide ? 2 : 1;
+  for (uint32_t a = va; out.size() < 64; a += step) {
+    if (!readable(a) || (wide && !readable(a + 1))) return {};
+    const uint32_t ch = wide ? M16(a) : uc2_mem[a];
+    if (!ch) break;
+    if (ch < 0x20 || ch > 0x7E) return {};
+    out += char(ch);
+  }
+  return out.size() >= 3 ? out : std::string();
 }
 
 void trace(const GuestContext &c, uint32_t addr) {
@@ -45,9 +68,25 @@ void trace(const GuestContext &c, uint32_t addr) {
   const uint32_t sp = c.r[ESP];
   const uint32_t ret = M32(sp);
   const UC2FuncEntry *caller = find_func_containing(ret);
-  log("trace f_%08x #%u from 0x%08x (f_%08x): eax=%x ecx=%x edx=%x ebx=%x esi=%x edi=%x args %x %x %x %x %x %x",
+  // Arguments (and ecx) that point at text are shown as strings too; with
+  // UC2_TRACE_HEX, other pointers show their first 16 bytes.
+  static const bool hex = std::getenv("UC2_TRACE_HEX") != nullptr;
+  std::string strs;
+  const uint32_t ptrs[7] = {c.r[ECX], M32(sp + 4), M32(sp + 8), M32(sp + 12), M32(sp + 16), M32(sp + 20), M32(sp + 24)};
+  for (int i = 0; i < 7; i++) {
+    const std::string t = guest_text(ptrs[i]);
+    if (!t.empty()) strs += (i ? " arg" + std::to_string(i) : std::string(" ecx")) + "=\"" + t + "\"";
+    else if (hex && ptrs[i] >= mem::USER_LO && mem::va_to_pa(ptrs[i]) != mem::UNMAPPED &&
+             mem::va_to_pa(ptrs[i] + 15) != mem::UNMAPPED) {
+      char b[64];
+      int k = std::snprintf(b, sizeof b, " %s%d=[", i ? "arg" : "ecx", i);
+      for (int j = 0; j < 16; j++) k += std::snprintf(b + k, sizeof b - k, "%02x", uc2_mem[ptrs[i] + j]);
+      strs += std::string(b) + "]";
+    }
+  }
+  log("trace f_%08x #%u from 0x%08x (f_%08x): eax=%x ecx=%x edx=%x ebx=%x esi=%x edi=%x args %x %x %x %x %x %x%s",
       addr, n, ret, caller ? caller->addr : 0u, c.r[EAX], c.r[ECX], c.r[EDX], c.r[EBX], c.r[ESI], c.r[EDI],
-      M32(sp + 4), M32(sp + 8), M32(sp + 12), M32(sp + 16), M32(sp + 20), M32(sp + 24));
+      M32(sp + 4), M32(sp + 8), M32(sp + 12), M32(sp + 16), M32(sp + 20), M32(sp + 24), strs.c_str());
 }
 
 // @traceret: the traced function's result (as many as its entries logged).

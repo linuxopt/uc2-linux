@@ -1,15 +1,17 @@
 // Run-time library exports (Task 7): counted strings, memory compares, time
-// conversion, NTSTATUS -> Win32 errors, and the exception exports, which end
-// the run with a report (non-local control flow is M4's; docs/notes/m2-eh-design.md).
+// conversion, NTSTATUS -> Win32 errors, and the exception exports: SEH
+// dispatch and unwinding (C++ continuations: cpu/eh.cpp).
 #include <dlfcn.h>
 #include <execinfo.h>
 
 #include <cstring>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include "cpu/thread.h"
 #include "kernel/dispatch.h"
 #include "kernel/objects.h"
 
@@ -251,14 +253,138 @@ UC2_KERNEL(RtlTimeFieldsToTime) {
   return 1;
 }
 
-// RtlRaiseException(PEXCEPTION_RECORD ExceptionRecord)
-UC2_KERNEL(RtlRaiseException) { exception_report(c, "RtlRaiseException: the game raised an exception", a[0]); }
+// ---- Exception dispatch (x86 SEH) ------------------------------------------
+// The registration chain at fs:[0]: {Next, Handler} nodes on the guest stack,
+// ending in 0xFFFFFFFF. Handlers are guest code (MSVC's __CxxFrameHandler
+// thunks, _except_handler3), called as
+//   EXCEPTION_DISPOSITION Handler(EXCEPTION_RECORD *, void *frame, CONTEXT *, void *dispatcher)
+// A C++ catch never returns here: its handler unwinds (RtlUnwind), runs the
+// catch block and jumps to the continuation (cpu/eh.cpp).
+namespace {
 
-// RtlUnwind(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)
+constexpr uint32_t CHAIN_END = 0xFFFFFFFFu;
+constexpr uint32_t EXCEPTION_NONCONTINUABLE = 1, EXCEPTION_UNWINDING = 2, EXCEPTION_EXIT_UNWIND = 4;
+constexpr uint32_t STATUS_UNWIND = 0xC0000027u;
+enum Disposition : uint32_t { ContinueExecution = 0, ContinueSearch = 1, NestedException = 2, CollidedUnwind = 3 };
+
+// The Xbox CONTEXT: ContextFlags, the 516-byte FX save area, then the
+// integer and control registers.
+constexpr uint32_t CONTEXT_BYTES = 0x238, CX_EDI = 0x208, CX_EBP = 0x220, CX_EIP = 0x224, CX_ESP = 0x230;
+// Room reserved below ESP for the dispatch's CONTEXT, record and dispatcher word.
+constexpr uint32_t DISPATCH_FRAME = 0x300;
+
+bool chain_node(uint32_t rn) { return rn != CHAIN_END && rn >= 0x10000u && (rn & 3) == 0; }
+
+// NT runs each handler with a registration node of its own on top of the
+// chain (RtlpExecuteHandlerForException / ForUnwind). MSVC relies on it:
+// _UnwindNestedFrames saves the chain head (that node) around RtlUnwind,
+// which removes it, and links it back afterwards. Its handler is this
+// marker, which the dispatch loops skip (NT's handler for it reports a
+// nested exception or a collided unwind; either way the search goes on).
+constexpr uint32_t DISPATCHER_NODE_HANDLER = 0xFEE1DEADu;
+
+// Calls `handler` with the dispatcher node at `node` on top of the chain.
+uint32_t call_handler(GuestContext &c, uint32_t node, uint32_t handler, uint32_t rec, uint32_t rn, uint32_t ctx,
+                      uint32_t dispatcher) {
+  M32(node) = M32(c.fs_base);
+  M32(node + 4) = DISPATCHER_NODE_HANDLER;
+  M32(c.fs_base) = node;
+  M32(dispatcher) = 0;
+  static const bool trace = std::getenv("UC2_EH_LOG") != nullptr;
+  if (trace) log("eh: handler 0x%08x for frame 0x%08x (flags %x, next 0x%08x)", handler, rn, M32(rec + 4), M32(rn));
+  const uint32_t d = call_guest(c, handler, {rec, rn, ctx, dispatcher}, true);
+  if (trace) log("eh: handler 0x%08x for frame 0x%08x returned %u", handler, rn, d);
+  M32(c.fs_base) = M32(node);
+  return d;
+}
+
+bool eh_trace() {
+  static const bool t = std::getenv("UC2_EH_LOG") != nullptr;
+  return t;
+}
+
+// A CONTEXT of the caller of the kernel call at `ctx` (Eip: the return address).
+void capture_context(GuestContext &c, uint32_t ctx, uint32_t caller_esp) {
+  std::memset(uc2_mem + ctx, 0, CONTEXT_BYTES);
+  M32(ctx) = 0x10007u;  // CONTEXT_FULL
+  static const int order[] = {EDI, ESI, EBX, EDX, ECX, EAX};
+  for (int i = 0; i < 6; i++) M32(ctx + CX_EDI + 4 * i) = c.r[order[i]];
+  M32(ctx + CX_EBP) = c.r[EBP];
+  M32(ctx + CX_EIP) = M32(caller_esp);
+  M32(ctx + CX_EIP + 4) = 0x08;      // SegCs
+  M32(ctx + CX_EIP + 8) = 0x202;     // EFlags
+  M32(ctx + CX_ESP) = caller_esp + 4;
+  M32(ctx + CX_ESP + 4) = 0x10;      // SegSs
+}
+
+}  // namespace
+
+// RtlRaiseException(PEXCEPTION_RECORD ExceptionRecord)
+UC2_KERNEL(RtlRaiseException) {
+  const uint32_t rec = a[0];
+  const uint32_t esp = c.r[ESP];
+  const uint32_t frame = (esp - DISPATCH_FRAME) & ~15u;
+  const uint32_t ctx = frame, dispatcher = frame + CONTEXT_BYTES, node = frame + CONTEXT_BYTES + 8;
+  capture_context(c, ctx, esp);
+  M32(rec + 0xC) = M32(esp);  // ExceptionAddress: the caller
+  static int raised = 0;
+  if (raised++ < 20)
+    log("exception 0x%08x raised from 0x%08x: dispatching", M32(rec), M32(esp));
+  const GuestContext saved = c;
+  c.r[ESP] = frame;
+  for (uint32_t rn = M32(c.fs_base); chain_node(rn); rn = M32(rn)) {
+    if (M32(rn + 4) == DISPATCHER_NODE_HANDLER) continue;  // an outer dispatch's node
+    const uint32_t d = call_handler(c, node, M32(rn + 4), rec, rn, ctx, dispatcher);
+    if (d == ContinueExecution) {
+      if (M32(rec + 4) & EXCEPTION_NONCONTINUABLE) break;
+      // A filter may have edited the context: resume with its registers.
+      static const int order[] = {EDI, ESI, EBX, EDX, ECX, EAX};
+      const GuestContext now = c;
+      c = saved;
+      c.fs_base = now.fs_base;
+      for (int i = 0; i < 6; i++) c.r[order[i]] = M32(ctx + CX_EDI + 4 * i);
+      c.r[EBP] = M32(ctx + CX_EBP);
+      return c.r[EAX];
+    }
+    if (d != ContinueSearch && d != NestedException) break;
+  }
+  c = saved;
+  exception_report(c, "RtlRaiseException: unhandled exception", rec);
+}
+
+// RtlUnwind(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue):
+// calls the handler of every frame above TargetFrame with EXCEPTION_UNWINDING
+// (destructors run) and unlinks it, then continues at TargetIp, which every
+// caller (MSVC's _UnwindNestedFrames, _global_unwind2) makes the return
+// address of this call: returning is the same thing.
 UC2_KERNEL(RtlUnwind) {
-  char buf[128];
-  std::snprintf(buf, sizeof buf, "RtlUnwind: unwinding to frame 0x%08x, ip 0x%08x (not supported yet)", a[0], a[1]);
-  exception_report(c, buf, a[2]);
+  const uint32_t target = a[0], esp = c.r[ESP];
+  const uint32_t frame = (esp - DISPATCH_FRAME) & ~15u;
+  const uint32_t ctx = frame, dispatcher = frame + CONTEXT_BYTES, node = frame + CONTEXT_BYTES + 8,
+                 own_rec = frame + CONTEXT_BYTES + 16;
+  uint32_t rec = a[2];
+  if (!rec) {
+    rec = own_rec;
+    std::memset(uc2_mem + rec, 0, 0x50);
+    M32(rec) = STATUS_UNWIND;
+    M32(rec + 0xC) = a[1];
+  }
+  M32(rec + 4) |= EXCEPTION_UNWINDING | (target ? 0 : EXCEPTION_EXIT_UNWIND);
+  if (eh_trace()) log("eh: RtlUnwind to frame 0x%08x, ip 0x%08x, chain head 0x%08x", target, a[1], M32(c.fs_base));
+  capture_context(c, ctx, esp);
+  const GuestContext saved = c;
+  c.r[ESP] = frame;
+  uint32_t rn = M32(c.fs_base);
+  while (chain_node(rn) && rn != target) {
+    if (M32(rn + 4) != DISPATCHER_NODE_HANDLER) call_handler(c, node, M32(rn + 4), rec, rn, ctx, dispatcher);
+    rn = M32(rn);
+    M32(c.fs_base) = rn;  // unlinked
+  }
+  const uint32_t fs = c.fs_base;
+  c = saved;
+  c.fs_base = fs;
+  if (target && rn != target) exception_report(c, "RtlUnwind: the target frame is not on the chain", rec);
+  return a[3];
 }
 
 // KeBugCheck(ULONG BugCheckCode)

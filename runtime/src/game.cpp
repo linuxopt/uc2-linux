@@ -40,6 +40,15 @@ bool game_open(const std::string &path, GameLib &out, std::string &err) {
   out.handle = h;
   out.func_table = table;
   out.func_count = *static_cast<const uint32_t *>(count);
+  void *conts = dlsym(h, "uc2_eh_continuations");
+  void *nconts = dlsym(h, "uc2_eh_continuation_count");
+  if (!conts || !nconts) {
+    err = path + " has no uc2_eh_continuations table; rebuild with scripts/build-game.sh";
+    dlclose(h);
+    return false;
+  }
+  out.eh_continuations = static_cast<const uint32_t *>(conts);
+  out.eh_continuation_count = *static_cast<const uint32_t *>(nconts);
   return true;
 }
 

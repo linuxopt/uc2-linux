@@ -11,6 +11,8 @@ struct GameLib {
   void *handle = nullptr;
   const void *func_table = nullptr;  // const UC2FuncEntry[func_count]
   uint32_t func_count = 0;
+  const uint32_t *eh_continuations = nullptr;  // sorted, eh_continuation_count of them
+  uint32_t eh_continuation_count = 0;
   uint32_t abi = 0;  // uc2_game_abi_version, equal to UC2RT_ABI_VERSION once game_open succeeds
 };
 

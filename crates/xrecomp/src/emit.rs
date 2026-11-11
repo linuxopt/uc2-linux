@@ -180,6 +180,7 @@ fn lift_all(
         check_ret,
         entry_live: _,
         unimpl: _,
+        eh,
     } = cx;
     let (profile, check_ret, entry_live) = (*profile, *check_ret, Some(entry_live));
     let results: Vec<Chunk> = std::thread::scope(|s| {
@@ -194,6 +195,7 @@ fn lift_all(
                         check_ret,
                         entry_live,
                         unimpl: Default::default(),
+                        eh: eh.clone(),
                     };
                     let out = part
                         .iter()
@@ -290,6 +292,20 @@ pub fn emit_with_threads(
     }
     fc += "};\n";
     let _ = writeln!(fc, "const uint32_t uc2_func_count = {};", funcs.len());
+    // C++ exception continuations (ABI 5); C has no empty arrays.
+    fc += "\nconst uint32_t uc2_eh_continuations[] = {";
+    if cx.eh.continuations.is_empty() {
+        fc += "0";
+    }
+    for (k, a) in cx.eh.continuations.iter().enumerate() {
+        let _ = write!(fc, "{}0x{a:08x}u", if k > 0 { ", " } else { "" });
+    }
+    fc += "};\n";
+    let _ = writeln!(
+        fc,
+        "const uint32_t uc2_eh_continuation_count = {};",
+        cx.eh.continuations.len()
+    );
     // The guest.h this game was compiled against; the runtime refuses a mismatch (R6).
     fc += "const uint32_t uc2_game_abi_version = UC2RT_ABI_VERSION;\n";
     write_atomic(&out.join("functions.c"), &fc)?;
@@ -305,7 +321,12 @@ pub fn emit_with_threads(
     write_atomic(&out.join("symbols.tsv"), &sym)?;
 
     let unimpl = cx.unimpl.borrow().clone();
-    let hits = checks::run(p, entry_live, &|s| flags_live_out(cx.profile, s));
+    let mut hits = checks::run(p, entry_live, &|s| flags_live_out(cx.profile, s));
+    // An exception continuation is entered by a non-local jump and is also
+    // the fall-through of its own function's code: splitting there is meant.
+    if let Some(h) = hits.get_mut(checks::FALLTHROUGH_SPLITS) {
+        h.retain(|a| !cx.eh.continuations.contains(a));
+    }
     let allow: BTreeSet<(&str, u32)> = cx
         .profile
         .map(|pr| {
