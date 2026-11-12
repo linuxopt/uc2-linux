@@ -43,6 +43,11 @@ struct Target {
   Image im;
   uint32_t offset = 0;
   uint32_t guest_w = 0, guest_h = 0;  // surface units
+  // The pixels of the surface last bound here. The guest shares one surface
+  // between passes of different sizes (one depth buffer for the scene and
+  // small offscreen passes; a 254x254 pass inside a 256x256 texture), so the
+  // image keeps the largest size seen and smaller passes use its top-left.
+  uint32_t used_w = 0, used_h = 0;
 };
 
 struct Tex {
@@ -354,21 +359,30 @@ void end_rendering() {
 Target *target(std::unordered_map<uint32_t, Target> &map, uint32_t offset, uint32_t gw, uint32_t gh, bool depth) {
   const uint32_t w = std::max(1u, uint32_t(std::lround(gw * g.scale))), h = std::max(1u, uint32_t(std::lround(gh * g.scale)));
   Target &t = map[offset];
-  if (t.im.img && t.im.w == w && t.im.h == h) return &t;
+  if (t.im.img && t.im.w >= w && t.im.h >= h) {
+    t.used_w = w;
+    t.used_h = h;
+    return &t;
+  }
+  // Grow (contents are lost, once per new largest size).
+  const uint32_t iw = std::max(w, t.im.img ? t.im.w : 0u), ih = std::max(h, t.im.img ? t.im.h : 0u);
+  const uint32_t ggw = std::max(gw, t.guest_w), ggh = std::max(gh, t.guest_h);
   if (t.im.img) g.garbage[g.frame & 1].push_back(t.im);
   t = Target{};
   t.offset = offset;
-  t.guest_w = gw;
-  t.guest_h = gh;
+  t.guest_w = ggw;
+  t.guest_h = ggh;
+  t.used_w = w;
+  t.used_h = h;
   const VkImageUsageFlags usage =
       depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
             : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                   VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-  if (!make_image(&t.im, depth ? g.depth_format : VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, false, usage, depth)) {
+  if (!make_image(&t.im, depth ? g.depth_format : VK_FORMAT_B8G8R8A8_UNORM, iw, ih, 1, false, usage, depth)) {
     map.erase(offset);
     return nullptr;
   }
-  log("gpu: %s surface at 0x%08x, %ux%u (%ux%u rendered)", depth ? "depth" : "colour", offset, gw, gh, w, h);
+  log("gpu: %s surface at 0x%08x, %ux%u (%ux%u rendered)", depth ? "depth" : "colour", offset, ggw, ggh, iw, ih);
   return &t;
 }
 
@@ -620,10 +634,13 @@ VkFormat vk_format(texture::Out o) {
 
 // The image for texture stage `stage`, uploading it when its memory changed.
 // `sign`: the signed channels uploaded biased (none for a rendered surface).
+// `cover`: the part of the image the texture covers (a rendered surface's
+// image can be larger than the texture: see Target::used_w).
 const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kind, uint32_t *w, uint32_t *h,
-                         uint32_t *sign) {
+                         uint32_t *sign, float cover[2]) {
   texture::Desc d;
   *sign = 0;
+  cover[0] = cover[1] = 1.0f;
   if (!texture::describe(s, stage, &d)) return nullptr;
   *w = d.width;
   *h = d.height;
@@ -632,6 +649,8 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   auto rt = g.colors.find(d.offset);
   if (rt != g.colors.end() && !d.cube) {
     Target &t = rt->second;
+    cover[0] = std::min(1.0f, float(d.width) * g.scale / float(t.im.w));
+    cover[1] = std::min(1.0f, float(d.height) * g.scale / float(t.im.h));
     end_rendering();
     if (&t != g.color) {
       transition(g.cmd, t.im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -898,8 +917,8 @@ bool build_vertices(const KelvinState &s, VkPrimitiveTopology *topo, VkDeviceSiz
 }
 
 void set_viewport_scissor(const KelvinState &s) {
-  const Image &im = g.color->im;
-  VkViewport vp{0.0f, 0.0f, float(im.w), float(im.h), 0.0f, 1.0f};
+  const uint32_t uw = g.color->used_w, uh = g.color->used_h;
+  VkViewport vp{0.0f, 0.0f, float(uw), float(uh), 0.0f, 1.0f};
   vkCmdSetViewport(g.cmd, 0, 1, &vp);
   // Window clip 0: the scissor (inclusive, surface units).
   const uint32_t wh = s.r(WINDOW_CLIP_H), wv = s.r(WINDOW_CLIP_V);
@@ -908,8 +927,8 @@ void set_viewport_scissor(const KelvinState &s) {
   if (x1 <= x0 || y1 <= y0) x0 = y0 = 0, x1 = y1 = 8192;
   x0 = int32_t(x0 * g.scale);
   y0 = int32_t(y0 * g.scale);
-  x1 = std::min(int32_t(x1 * g.scale), int32_t(im.w));
-  y1 = std::min(int32_t(y1 * g.scale), int32_t(im.h));
+  x1 = std::min(int32_t(x1 * g.scale), int32_t(uw));
+  y1 = std::min(int32_t(y1 * g.scale), int32_t(uh));
   VkRect2D sc{{x0, y0}, {uint32_t(std::max(1, x1 - x0)), uint32_t(std::max(1, y1 - y0))}};
   vkCmdSetScissor(g.cmd, 0, 1, &sc);
 }
@@ -951,8 +970,8 @@ bool dump_this_frame() {
   return false;
 }
 
-void record_readback(const Image &im) {
-  const VkDeviceSize need = VkDeviceSize(im.w) * im.h * 4;
+void record_readback(const Image &im, uint32_t w, uint32_t h) {
+  const VkDeviceSize need = VkDeviceSize(w) * h * 4;
   if (g_readback.size < need) {
     if (g_readback.buf) {
       vkDestroyBuffer(g.vk->device, g_readback.buf, nullptr);
@@ -963,22 +982,22 @@ void record_readback(const Image &im) {
   }
   VkBufferImageCopy c{};
   c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  c.imageExtent = {im.w, im.h, 1};
+  c.imageExtent = {w, h, 1};
   vkCmdCopyImageToBuffer(g.cmd, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_readback.buf, 1, &c);
 }
 
-void write_readback(const Image &im) {
+void write_readback(uint32_t w, uint32_t h) {
   if (!g_readback.map) return;
   vkWaitForFences(g.vk->device, 1, &g.fence, VK_TRUE, UINT64_MAX);
   const char *dir = std::getenv("UC2_DUMP_DIR");
   const std::string path = std::string(dir ? dir : ".") + "/frame-" + std::to_string(g.frame) + ".ppm";
   FILE *f = std::fopen(path.c_str(), "wb");
   if (!f) return;
-  std::fprintf(f, "P6\n%u %u\n255\n", im.w, im.h);
-  std::vector<uint8_t> row(size_t(im.w) * 3);
-  for (uint32_t y = 0; y < im.h; y++) {
-    const uint8_t *p = g_readback.map + size_t(y) * im.w * 4;
-    for (uint32_t x = 0; x < im.w; x++) {
+  std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+  std::vector<uint8_t> row(size_t(w) * 3);
+  for (uint32_t y = 0; y < h; y++) {
+    const uint8_t *p = g_readback.map + size_t(y) * w * 4;
+    for (uint32_t x = 0; x < w; x++) {
       row[3 * x] = p[4 * x + 2];
       row[3 * x + 1] = p[4 * x + 1];
       row[3 * x + 2] = p[4 * x];
@@ -1047,8 +1066,9 @@ void draw(const KelvinState &s) {
   // rendering is (re)started).
   psh::TexKind kinds[4] = {};
   uint32_t tw[4] = {}, th[4] = {}, sign[4] = {};
+  float cover[4][2];
   const Image *tex[4] = {};
-  for (unsigned i = 0; i < 4; i++) tex[i] = texture_for(s, i, &kinds[i], &tw[i], &th[i], &sign[i]);
+  for (unsigned i = 0; i < 4; i++) tex[i] = texture_for(s, i, &kinds[i], &tw[i], &th[i], &sign[i], cover[i]);
   for (unsigned i = 0; i < 4; i++)
     if (!tex[i]) kinds[i] = psh::TexKind::None;
   if (!bind_targets(s, sf)) {
@@ -1160,6 +1180,10 @@ void draw(const KelvinState &s) {
   vsu[192 * 4 + 3] = 0.0f;
   psh::fill_uniforms(s, kinds, tw, th, psu);
   psu->depth[0] = sf.zmax;
+  for (unsigned i = 0; i < 4; i++) {
+    psu->tex_size[i][0] *= cover[i][0];
+    psu->tex_size[i][1] *= cover[i][1];
+  }
   // Descriptors.
   VkDescriptorBufferInfo bufs[2] = {{g.ring.buf, vs_off, 193 * 16}, {g.ring.buf, ps_off, sizeof(psh::Uniforms)}};
   VkDescriptorImageInfo imgs[4];
@@ -1198,6 +1222,10 @@ void draw(const KelvinState &s) {
     const uint32_t a = s.r(POLYGON_OFFSET_SCALE), b = s.r(POLYGON_OFFSET_BIAS);
     std::memcpy(&slope, &a, 4);
     std::memcpy(&units, &b, 4);
+    // The guest's units are steps of its depth buffer (1/zmax); the
+    // renderer's are steps of a 24-bit mantissa near the far end, where most
+    // of the scene's depth lies. A 16-bit guest buffer's step is 256 of those.
+    units *= 16777216.0f / sf.zmax;
     vkCmdSetDepthBias(g.cmd, units, 0.0f, slope);
   }
   vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.ring.buf, &voff);
@@ -1217,7 +1245,9 @@ void zpass(bool on) { g.zpass = on; }
 void clear_report() { g.counting.clear(); }
 
 bool report(uint32_t va) {
-  if (!init_once() || !g.queries) return false;
+  // UC2_GPU_NO_VISIBILITY: every visibility test passes (diagnostics).
+  static const bool off = std::getenv("UC2_GPU_NO_VISIBILITY") != nullptr;
+  if (off || !init_once() || !g.queries) return false;
   const auto it = g.last_count.find(va);
   M32(va + 8) = it == g.last_count.end() ? 0x4000u : it->second;
   g.reports.push_back({va, g.counting});
@@ -1252,16 +1282,16 @@ void clear(const KelvinState &s, uint32_t flags) {
   }
   if (!n) return;
   const uint32_t rh = s.r(CLEAR_RECT_H), rv = s.r(CLEAR_RECT_V);
-  const Image &im = g.color->im;
+  const uint32_t uw = g.color->used_w, uh = g.color->used_h;
   int32_t x0 = int32_t((rh & 0xFFFF) * g.scale), x1 = int32_t((((rh >> 16) & 0xFFFF) + 1) * g.scale);
   int32_t y0 = int32_t((rv & 0xFFFF) * g.scale), y1 = int32_t((((rv >> 16) & 0xFFFF) + 1) * g.scale);
-  x1 = std::min(x1, int32_t(im.w));
-  y1 = std::min(y1, int32_t(im.h));
+  x1 = std::min(x1, int32_t(uw));
+  y1 = std::min(y1, int32_t(uh));
   if (x1 <= x0 || y1 <= y0) return;
   // A clear of the whole (non-anti-aliased) size covers the whole surface.
   if (x0 == 0 && y0 == 0 && uint32_t(x1) >= uint32_t(sf.aspect_w * g.scale) && uint32_t(y1) >= uint32_t(sf.aspect_h * g.scale)) {
-    x1 = int32_t(im.w);
-    y1 = int32_t(im.h);
+    x1 = int32_t(uw);
+    y1 = int32_t(uh);
   }
   VkClearRect r{{{x0, y0}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}}, 0, 1};
   vkCmdClearAttachments(g.cmd, n, att, 1, &r);
@@ -1294,9 +1324,9 @@ void flip(const KelvinState &s) {
     if (sf.aspect_w && sf.aspect_h) display::set_game_size(sf.aspect_w, sf.aspect_h);
     transition(g.cmd, shown->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const bool dump = dump_this_frame();
-    if (dump) record_readback(shown->im);
-    display::present(g.cmd, shown->im.img, shown->im.w, shown->im.h, g.fence);
-    if (dump) write_readback(shown->im);
+    if (dump) record_readback(shown->im, shown->used_w, shown->used_h);
+    display::present(g.cmd, shown->im.img, shown->used_w, shown->used_h, g.fence);
+    if (dump) write_readback(shown->used_w, shown->used_h);
   } else {
     vkEndCommandBuffer(g.cmd);
     VkSubmitInfo s2{VK_STRUCTURE_TYPE_SUBMIT_INFO};

@@ -165,6 +165,10 @@ std::string to_glsl(const uint32_t *program, uint32_t start, uint64_t *hash) {
       "layout(location = 2) out vec4 oT0;\nlayout(location = 3) out vec4 oT1;\n"
       "layout(location = 4) out vec4 oT2;\nlayout(location = 5) out vec4 oT3;\n"
       "layout(location = 6) out vec4 oFog;\n"
+      // The game draws a surface in several passes (base, lightmap, detail)
+      // with an equal-or-less depth test; positions must come out the same
+      // bit for bit from every program, or later passes flicker in and out.
+      "invariant gl_Position;\n"
       "float rcc(float x) {\n"
       "  float r = 1.0 / x;\n"
       "  return r > 0.0 ? clamp(r, 5.42101e-20, 1.84467e19) : clamp(r, -1.84467e19, -5.42101e-20);\n"
@@ -182,7 +186,7 @@ std::string to_glsl(const uint32_t *program, uint32_t start, uint64_t *hash) {
       "}\n"
       "void main() {\n"
       "  vec4 v[16] = vec4[16](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);\n"
-      "  vec4 R[16];\n"
+      "  precise vec4 R[16];\n"
       "  for (int i = 0; i < 16; i++) R[i] = vec4(0.0);\n"
       "  vec4 O[16];\n"
       "  for (int i = 0; i < 16; i++) O[i] = vec4(0.0, 0.0, 0.0, 1.0);\n"
