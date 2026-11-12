@@ -73,11 +73,20 @@ Measured on a 7-minute scripted CTF-Aqueduct match: 5-23 voices playing
 second, no 10 ms dropout and no clipped sample. The menu music's packets hold
 new audio each time (checksums differ), 180 packets in 10 s.
 
+## Full-screen movies
+
+The attract loop (and story cutscenes, through the same player) stalled on
+their first frame with silent audio. The movie player (0x2c5e0a) pauses its
+audio streams with DSSTREAMPAUSE_SYNCHPLAYBACK (2) and starts them all with
+DirectSound's SynchPlayback (0x2f664d -> 0x2f9823, which unpauses each voice
+through VOICE_PAUSE), but only once Direct3D reports an even display field
+(GetDisplayFieldStatus, 0x382610). D3D's vblank handler (0x38cef8) reads the
+field from bit 5 of MCPX PM port 0x80C0, which the runtime returned constant:
+the field never changed and the movie never started. Bit 5 now alternates
+with the vblank count (cpu/ports.cpp). The attract movie plays, with sound.
+
 ## Still open
 
-- Full-screen movies (the attract loop; story cutscenes use the same player):
-  the movie's stream voice pauses itself when it starts starved and is never
-  resumed; the stream also watches its voice's fourth notifier (slot 3), which
-  the runtime never signals.
-
 - No DSP effects (reverb).
+- The boot logos are still skipped (profile `SkipMovie`), which also keeps
+  the boot short.

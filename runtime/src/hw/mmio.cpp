@@ -59,8 +59,8 @@ void start_vblank() {
       }
       g_vblank_cv.notify_all();
       if (++ticks % 300 == 0)
-        log("stats: %llu vblanks, %llu GPU kick-offs, %llu methods", (unsigned long long)n,
-            (unsigned long long)gpu::kickoffs(), (unsigned long long)gpu::methods_seen());
+        log("stats: %llu vblanks, %llu GPU kick-offs, %llu methods; D3D's vblank count %u", (unsigned long long)n,
+            (unsigned long long)gpu::kickoffs(), (unsigned long long)gpu::methods_seen(), M32(0x003931C8u));
       {  // how flips line up with vblanks: 1 per tick is smooth at 60 fps
         static uint64_t last_flips = 0, last_dropped = 0, hist[4] = {};
         const uint64_t f = gpu::flips();

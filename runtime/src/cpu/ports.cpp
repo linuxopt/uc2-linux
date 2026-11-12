@@ -5,19 +5,25 @@
 // Known sites in the reference disc (lift census):
 // - 0x388c98 `out dx,al` and 0x38d1cd `in al,dx`, DX = 0x80C0: the MCPX
 //   power-management I/O block at 0x8000 (+0xC0); D3D's device creation
-//   writes it and reads it back. Modelled as a latch.
+//   writes it and reads it back. Modelled as a latch; bit 5 is the field.
 #include <cstdio>
 #include <array>
 
 #include "cpu/cpu.h"
+#include "hw/mmio.h"
 #include "log.h"
 
 namespace uc2rt::cpu {
 namespace {
 
-// MCPX PM register 0x80C0: a byte the runtime stores and returns.
+// MCPX PM register 0x80C0: a byte the runtime stores and returns, except
+// bit 5, the video encoder's current field, which alternates every vertical
+// blank as an interlaced display's does. D3D's vblank handler (0x38cef8)
+// keeps it for GetDisplayFieldStatus (0x382610), and the movie player
+// (0x2c6279) starts a movie only on an even field: with a constant bit,
+// full-screen movies never started.
 uint8_t g_pm_c0 = 0;
-uint32_t pm_c0_in(int) { return g_pm_c0; }
+uint32_t pm_c0_in(int) { return uint32_t(g_pm_c0 & ~0x20u) | ((hw::vblanks() & 1) ? 0x20u : 0u); }
 void pm_c0_out(int, uint32_t v) { g_pm_c0 = uint8_t(v); }
 
 // {port, sizes, in, out, "evidence"}; grow the array size with each entry.
