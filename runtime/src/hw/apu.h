@@ -18,6 +18,14 @@ void on_write(uint32_t addr, uint32_t value, int size);
 // Opens the SDL3 audio output (on the window's thread, after SDL is up).
 UC2RT_API void open_output();
 
+// Before DirectSound's interrupt routine runs (DPC thread, CPU token held):
+// reports one inactive voice still linked in a voice list (the front-end
+// idle-voice trap).
+void before_interrupt();
+// False with UC2_APU_IDLE_TRAP=0 (DirectSound then frees voices only on its
+// forced-stop path).
+UC2RT_API bool idle_reports();
+
 // The hardware's self-acting behaviour (from hw::tick).
 void tick();
 

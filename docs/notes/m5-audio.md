@@ -38,10 +38,46 @@ Measured on the menu and the attract-mode match after it: before, sound for
 about one second at the menu and then silence; after, sound every second of a
 70 s capture apart from the cut between the menu and the match.
 
+## Round two: sound that died in a match
+
+Symptom: about three minutes into a match the sound stopped for good, with 96
+voices "playing" (DirectSound's 64 2D + 32 3D voices, all taken), and the menu
+music still played only its first 0.74 s.
+
+- **The interrupt thread was starved** (gpu/pfifo.cpp). Direct3D's GPU
+  interrupt DPC resumes PGRAPH after a trap, and the runtime then runs the push
+  buffer on that thread, flip pacing included: about 16 ms of waiting per frame,
+  frame after frame. The DPC thread services every device's interrupt, so the
+  APU's ran 22 times in 46 s instead of about 26 times a second, and
+  DirectSound's notification DPC never ran. A flip made on the DPC thread now
+  leaves its pacing wait to the game thread's next kick-off. Measured: APU
+  interrupts 257 per 10 s, the notification DPC 27 per 10 s, frame pacing
+  unchanged (0/600/0/0).
+- **Four notifiers a voice** (hw/apu.cpp). A voice's notifiers are at
+  FENADDR + 16 * (2 + 4 * voice + n) (DirectSound's 0x2fc566 is called with
+  voice * 4 + 2); the runtime used 2 a voice and wrote into other voices'
+  slots. DirectSound re-arms a notifier with status 0x80 once it has handled it.
+- **Idle-voice reports** (hw/apu.cpp, kernel/dpc.cpp). The hardware links a
+  voice into a list at VOICE_ON (at the top of 2D/3D/MP by FEAV bits 16-17, or
+  after FEAV's antecedent voice; the link is TAR_PITCH_LINK's low half). Right
+  before the APU interrupt routine runs (a new per-vector prologue on the DPC
+  thread, CPU token held), one inactive voice still linked in a list is
+  reported: FECTL trapped, FEDECMETH 0x8000, FEDECPARAM the voice, ISTS bit 4.
+  DirectSound's routine (0x2f9baf) unlinks and frees it and resumes the front
+  end (FECTL); methods written meanwhile wait and run then. The forced-stop
+  shortcut (DsoundStopWait) is off while reports are on (`UC2_APU_IDLE_TRAP=0`
+  turns reports off).
+
+Measured on a 7-minute scripted CTF-Aqueduct match: 5-23 voices playing
+(never more), 2,446 idle reports, 8 forced stops; the capture has no silent
+second, no 10 ms dropout and no clipped sample. The menu music's packets hold
+new audio each time (checksums differ), 180 packets in 10 s.
+
 ## Still open
 
-- Voices that ran out of data stay "on" (about 95 in a match), and DirectSound
-  forces their stops after its timeout (`stops forced` in the 5 s line). They
-  are silent; reporting idle voices needs the front-end trap (see
-  m5-performance.md).
+- Full-screen movies (the attract loop; story cutscenes use the same player):
+  the movie's stream voice pauses itself when it starts starved and is never
+  resumed; the stream also watches its voice's fourth notifier (slot 3), which
+  the runtime never signals.
+
 - No DSP effects (reverb).

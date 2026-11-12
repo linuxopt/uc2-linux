@@ -33,6 +33,16 @@ constexpr uint32_t FESEMADDR = 0x1324, FESEMDATA = 0x1334;
 // services its streams on that interrupt, handing the voices their next
 // packets.
 constexpr uint32_t SECTL = 0x2000, SSL = 0x2008, XGSCNT = 0x200C, SECTL_XCNTMODE = 0x18;
+// The front end. A voice that went inactive while still linked in a voice
+// list is reported to DirectSound by a trap: FECTL's method mode becomes
+// TRAPPED, FEDECMETH = SE2FE_IDLE_VOICE, FEDECPARAM = the voice, ISTS bit 4.
+// DirectSound's handler unlinks and frees the voice and resumes the front
+// end (FECTL). Methods written meanwhile wait in the FIFO.
+constexpr uint32_t FECTL = 0x1100, FEAV = 0x1118, FEDECMETH = 0x1300, FEDECPARAM = 0x1304, FETFORCE1 = 0x1504;
+constexpr uint32_t FECTL_MODE = 0xE0, FECTL_TRAPPED = 0xE0, FECTL_REASON = 0xF00, FECTL_REQUESTED = 0xF00;
+constexpr uint32_t FETFORCE1_IDLE_VOICE = 1u << 15, SE2FE_IDLE_VOICE = 0x8000;
+// Voice list tops: 2D, 3D, multipass (selected by FEAV bits 16-17, 1-3).
+constexpr uint32_t TVL[3] = {0x2054, 0x2060, 0x206C};
 
 // ---- Methods (offsets in the method port) -------------------------------------------
 enum : uint32_t {
@@ -88,7 +98,15 @@ std::atomic<bool> g_running{false};
 // The interrupt status (write 1 to clear) and whether an interrupt is due.
 uint32_t g_ists = 0;
 bool g_irq_due = false;
-constexpr uint32_t ISTS_GINTSTS = 1, ISTS_SSLINTSTS = 0x08, ISTS_FENINTSTS = 0x20, ISTS_FEVINTSTS = 0x40;
+constexpr uint32_t ISTS_GINTSTS = 1, ISTS_SSLINTSTS = 0x08, ISTS_FETINTSTS = 0x10, ISTS_FENINTSTS = 0x20,
+                   ISTS_FEVINTSTS = 0x40;
+bool g_trapped = false;
+uint64_t g_reports = 0;  // idle-voice reports (diagnostics)                                    // an idle-voice trap is pending
+std::vector<std::pair<uint32_t, uint32_t>> g_fifo;         // methods written while trapped
+const bool g_idle_reports = [] {
+  const char *v = std::getenv("UC2_APU_IDLE_TRAP");
+  return !(v && *v == '0');
+}();
 uint32_t g_sample_count = 0;  // XGSCNT
 uint32_t reg(uint32_t off);
 
@@ -133,6 +151,11 @@ bool phys_ok(uint32_t phys, uint32_t len) { return uint64_t(phys) + len <= mem::
 uint32_t voice_va(uint32_t v) { return mem::KERNEL_WINDOW + ((reg(VPVADDR) & 0x0FFFFFFFu) + v * VOICE_SIZE); }
 uint32_t vfield(uint32_t v, uint32_t off) { return M32(voice_va(v) + off); }
 void set_vfield(uint32_t v, uint32_t off, uint32_t value) { M32(voice_va(v) + off) = value; }
+// The voice-list link: the next voice's handle, in TAR_PITCH_LINK's low half.
+uint32_t vlink(uint32_t v) { return vfield(v, V_TAR_PITCH_LINK) & 0xFFFF; }
+void set_vlink(uint32_t v, uint32_t next) {
+  set_vfield(v, V_TAR_PITCH_LINK, (vfield(v, V_TAR_PITCH_LINK) & 0xFFFF0000u) | (next & 0xFFFF));
+}
 
 // A linear offset in the voice processor's scatter-gather space -> guest VA
 // (0 when unmapped). Each 8-byte entry maps one 4 KB page.
@@ -155,9 +178,10 @@ uint32_t data_va(bool physical, uint32_t at) {
 }
 
 // The hardware's completion notice: status DONE_SUCCESS for voice v's
-// notifier n (0: SSL A / buffer, 1: SSL B), which DirectSound polls.
+// notifier n (0: SSL A / buffer, 1: SSL B; four slots a voice), which
+// DirectSound polls.
 void notify(uint32_t v, uint32_t n) {
-  const uint32_t at = (reg(FENADDR) & 0x0FFFFFFFu) + 16 * (2 + v * 2 + n);
+  const uint32_t at = (reg(FENADDR) & 0x0FFFFFFFu) + 16 * (2 + v * 4 + n);
   if (!phys_ok(at, 16)) return;
   static int shown = 0;
   if (log_event(shown, 30)) log("apu: notify voice %u list %u at 0x%08x", v, n, at);
@@ -168,6 +192,11 @@ void notify(uint32_t v, uint32_t n) {
   g_ists |= ISTS_GINTSTS | ISTS_FENINTSTS | ISTS_FEVINTSTS;
   M32(BASE + ISTS) = g_ists;
   if (reg(IEN) & ISTS_FEVINTSTS) g_irq_due = true;
+}
+
+uint8_t notifier_status(uint32_t v, uint32_t n) {
+  const uint32_t at = (reg(FENADDR) & 0x0FFFFFFFu) + 16 * (2 + v * 4 + n);
+  return phys_ok(at, 16) ? uc2_mem[mem::KERNEL_WINDOW + at + 15] : 0;
 }
 
 void voice_off(uint32_t v, bool send_notice) {
@@ -364,6 +393,12 @@ void mix_voice(uint32_t v, float *out, uint32_t n) {
       if (stream) {
         cbo = 0;
         if (++s.ssl_seg >= s.ssl_count[s.ssl_index]) {
+          if (g_logging >= 2) {
+            uint32_t sum = 0;
+            for (uint32_t k = 0; k < 256; k += 4)
+              if (const uint32_t va = data_va(true, base + k)) sum = sum * 31 + M32(va);
+            log("apu: voice %u list %u done, last segment at %06x (data %08x)", v, s.ssl_index, base, sum);
+          }
           notify(v, s.ssl_index);
           s.ssl_count[s.ssl_index] = 0;  // played; DirectSound queues the next
           s.ssl_index ^= 1;
@@ -419,17 +454,18 @@ void mixer_thread() {
         for (const Voice &s : g_voices) on += s.on;
         // 0x313388: DirectSound's count of voice stops it forced after the
         // 0.5 s timeout (0x2fbbc4; hle/dsound.cpp makes them immediate).
-        log("apu: %u voices playing, peak level %.3f, %u stops forced", on, double(peak), M32(0x313388u));
+        log("apu: %u voices playing, peak level %.3f, %u stops forced, %llu idle reports%s", on, double(peak),
+            M32(0x313388u), (unsigned long long)g_reports, g_trapped ? " (one pending)" : "");
         if (g_logging)
           for (uint32_t v = 0; v < MAX_VOICES; v++)
             if (g_voices[v].on)
               log("apu:   voice %u fmt %08x vbin %08x base %06x cbo %06x ebo %06x lbo %06x pitch %04x vol %08x %08x %08x "
-                  "state %08x ssl %u/%u+%u",
+                  "state %08x ssl %u/%u+%u notifiers %02x %02x",
                   v, vfield(v, V_CFG_FMT), vfield(v, V_CFG_VBIN), vfield(v, V_BUF_BASE) & 0xFFFFFF,
                   vfield(v, V_PAR_OFFSET) & 0xFFFFFF, vfield(v, V_PAR_NEXT) & 0xFFFFFF, vfield(v, V_BUF_LBO) & 0xFFFFFF,
                   vfield(v, V_TAR_PITCH_LINK) >> 16, vfield(v, V_TAR_VOLA), vfield(v, V_TAR_VOLB),
                   vfield(v, V_TAR_VOLC), vfield(v, V_PAR_STATE), g_voices[v].ssl_index, g_voices[v].ssl_count[0],
-                  g_voices[v].ssl_count[1]);
+                  g_voices[v].ssl_count[1], unsigned(notifier_status(v, 0)), unsigned(notifier_status(v, 1)));
         peak = 0;
         last = produced;
       }
@@ -474,11 +510,25 @@ void method(uint32_t m, uint32_t value) {
     case M_SET_CURRENT_VOICE:
       g_current = value & 0xFFFF;
       return;
+    case M_SET_ANTECEDENT_VOICE:
+      M32(BASE + FEAV) = value;
+      return;
     case M_VOICE_ON: {
       const uint32_t h = value & 0xFFFF;
       if (h >= MAX_VOICES) return;
       Voice &s = g_voices[h];
       if (g_logging >= 2) log("apu: voice %u on, fmt %08x", h, vfield(h, V_CFG_FMT));
+      if (g_idle_reports) {  // link it into a list: at the top of one, or after the antecedent voice
+        const uint32_t feav = reg(FEAV), list = (feav >> 16) & 3;
+        if (list) {
+          set_vlink(h, reg(TVL[list - 1]));
+          M32(BASE + TVL[list - 1]) = h;
+        } else if ((feav & 0xFFFF) < MAX_VOICES) {
+          const uint32_t ante = feav & 0xFFFF;
+          set_vlink(h, vlink(ante));
+          set_vlink(ante, h);
+        }
+      }
       s.on = true;
       s.frac = 0;
       s.ssl_index = s.ssl_seg = 0;
@@ -497,6 +547,7 @@ void method(uint32_t m, uint32_t value) {
       const uint32_t h = value & 0xFFFF;
       if (h >= MAX_VOICES) return;
       const uint32_t st = vfield(h, V_PAR_STATE);
+      if (g_logging >= 2) log("apu: voice %u %s", h, (value & (1u << 18)) ? "paused" : "resumed");
       set_vfield(h, V_PAR_STATE, (value & (1u << 18)) ? st | STATE_PAUSED : st & ~STATE_PAUSED);
       return;
     }
@@ -529,6 +580,31 @@ void method(uint32_t m, uint32_t value) {
 
 }  // namespace
 
+void before_interrupt() {
+  if (!g_idle_reports) return;
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (g_trapped || !reg(VPVADDR) || !(reg(FETFORCE1) & FETFORCE1_IDLE_VOICE)) return;
+  for (uint32_t list = 0; list < 3; list++) {
+    uint32_t v = reg(TVL[list]) & 0xFFFF;
+    for (uint32_t steps = 0; v < MAX_VOICES && steps < MAX_VOICES; steps++, v = vlink(v)) {
+      if (vfield(v, V_PAR_STATE) & STATE_ACTIVE) continue;
+      g_voices[v].on = false;
+      g_trapped = true;
+      M32(BASE + FECTL) = (reg(FECTL) & ~(FECTL_MODE | FECTL_REASON)) | FECTL_TRAPPED | FECTL_REQUESTED;
+      M32(BASE + FEDECMETH) = SE2FE_IDLE_VOICE;
+      M32(BASE + FEDECPARAM) = v;
+      g_ists |= ISTS_GINTSTS | ISTS_FETINTSTS;
+      M32(BASE + ISTS) = g_ists;
+      static uint64_t traps = 0;
+      g_reports++;
+      if (g_logging >= 2 || ++traps % 1000 == 1) log("apu: voice %u idle, reported (%llu reports)", v, (unsigned long long)traps);
+      return;
+    }
+  }
+}
+
+bool idle_reports() { return g_idle_reports; }
+
 void tick() {
   if (M32(EP_HEARTBEAT) != EP_ALIVE) M32(EP_HEARTBEAT) = EP_ALIVE;
 }
@@ -546,6 +622,7 @@ void open_output() {
     return;
   }
   SDL_ResumeAudioStreamDevice(g_out);
+  kernel::set_interrupt_prologue(VECTOR, before_interrupt);
   log("apu: audio output opened (48 kHz stereo)");
 }
 
@@ -560,8 +637,11 @@ void on_write(uint32_t addr, uint32_t value, int size) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_ists &= ~value;
     M32(BASE + ISTS) = g_ists;
-    static uint64_t acks = 0;
-    if (++acks % 200 == 1 || (g_logging && acks < 30)) log("apu: interrupt acknowledged %llu times", (unsigned long long)acks);
+    static uint64_t acks = 0, bits[8] = {};
+    for (int b = 0; b < 8; b++) bits[b] += (value >> b) & 1;
+    if (++acks % 200 == 1 || (g_logging && acks < 30))
+      log("apu: interrupt acknowledged %llu times (sample limit %llu, trap %llu, notify %llu)", (unsigned long long)acks,
+          (unsigned long long)bits[3], (unsigned long long)bits[4], (unsigned long long)bits[6]);
     return;
   }
   if (addr == BASE + XGSCNT && size == 4) {  // restarts the sample count
@@ -580,7 +660,27 @@ void on_write(uint32_t addr, uint32_t value, int size) {
   }
   if (addr >= BASE + METHODS && addr < BASE + METHODS + 0x10000 && size == 4) {
     std::lock_guard<std::mutex> lk(g_mu);
-    method(addr - BASE - METHODS, value);
+    if (g_trapped)
+      g_fifo.emplace_back(addr - BASE - METHODS, value);  // the front end is halted
+    else
+      method(addr - BASE - METHODS, value);
+    return;
+  }
+  if (addr == BASE + FECTL && size == 4) {  // DirectSound resumes the front end
+    bool resumed = false;
+    {
+      std::lock_guard<std::mutex> lk(g_mu);
+      if (g_trapped && (value & FECTL_MODE) != FECTL_TRAPPED) {
+        g_trapped = false;
+        resumed = true;
+        std::vector<std::pair<uint32_t, uint32_t>> q;
+        q.swap(g_fifo);
+        for (const auto &[m, v] : q) method(m, v);
+      }
+    }
+    // Look for the next idle voice at once.
+    if (resumed) kernel::raise_interrupt(VECTOR);
+    return;
   }
 }
 

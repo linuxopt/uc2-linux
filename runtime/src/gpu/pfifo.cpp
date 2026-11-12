@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "cpu/thread.h"
 #include "cpu/token.h"
 #include "gpu/gfx_settings.h"
 #include "gpu/kelvin.h"
@@ -267,8 +268,16 @@ uint64_t flips() { return g_flips.load(std::memory_order_relaxed); }
 double longest_flip_gap_ms() { return g_longest_gap_ns.exchange(0, std::memory_order_relaxed) / 1e6; }
 
 namespace {
+// The wait for the flip's slot holds the thread that made the frame: the
+// game's. A flip run from the DPC thread (Direct3D's interrupt DPC resuming
+// PGRAPH after a trap) leaves the wait to the game thread's next kick-off;
+// waiting there kept the DPC thread from servicing every other device (the
+// APU's interrupts stopped, and with them the game's sound streams).
 struct PaceAfter {
-  ~PaceAfter() { pace_flip(); }
+  ~PaceAfter() {
+    if (const GuestThread *t = thread::current(); t && t->params.host_routine) return;
+    pace_flip();
+  }
 };
 }  // namespace
 

@@ -54,6 +54,8 @@ std::atomic<bool> g_work{false};
 // Raised interrupt vectors waiting for their service routines (FIFO, each
 // vector at most once: a level-style interrupt stays pending until serviced).
 std::deque<uint32_t> &g_irqs = *new std::deque<uint32_t>;
+std::atomic<void (*)()> g_prologues[256];
+std::atomic<uint64_t> g_isr_runs[256];
 void note_work_locked() {
   g_work.store(!g_dpcs.empty() || !g_expired.empty() || !g_irqs.empty(), std::memory_order_relaxed);
 }
@@ -144,6 +146,8 @@ void dpc_main(GuestThread &t) {
       }
       const uint32_t intr = interrupt_for_vector(vector);
       if (!intr || !M8(intr + kintr::Connected)) continue;
+      if (auto *pro = g_prologues[vector & 0xFF].load()) pro();
+      g_isr_runs[vector & 0xFF]++;
       set_irql(t.ctx, M8(intr + kintr::Irql));
       call_guest(t.ctx, M32(intr + kintr::ServiceRoutine), {intr, M32(intr + kintr::ServiceContext)});
       M32(intr + kintr::ServiceCount) = M32(intr + kintr::ServiceCount) + 1;
@@ -174,6 +178,8 @@ void dpc_main(GuestThread &t) {
         if (clock::mono_ns() - last > 10'000'000'000ull) {
           std::string line;
           for (auto &[r, k] : n) line += " " + std::to_string(k) + "x" + [&] { char b[16]; std::snprintf(b, sizeof b, "%08x", r); return std::string(b); }();
+          for (int v = 0; v < 256; v++)
+            if (const uint64_t k = g_isr_runs[v].exchange(0)) line += " isr" + std::to_string(v) + "=" + std::to_string(k);
           log("dpc: routines run in 10 s:%s", line.c_str());
           n.clear();
           last = clock::mono_ns();
@@ -249,6 +255,8 @@ uint32_t set_timer(uint32_t timer, int64_t due_time, int32_t period, uint32_t dp
 }  // namespace
 
 bool dpc_pending() { return g_work.load(std::memory_order_relaxed); }
+
+void set_interrupt_prologue(uint32_t vector, void (*fn)()) { g_prologues[vector & 0xFF] = fn; }
 
 void raise_interrupt(uint32_t vector) {
   ensure_threads();

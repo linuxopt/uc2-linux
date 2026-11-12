@@ -243,6 +243,11 @@ bool dpc_pending();
 // A device raised its interrupt: the DPC thread runs the KINTERRUPT
 // connected to `vector` (if any) at its IRQL. Callable from any host thread.
 UC2RT_API void raise_interrupt(uint32_t vector);
+// A device's work right before its service routine runs for `vector`, on the
+// DPC thread holding the CPU token (no guest code runs meanwhile): the device
+// model latches state the routine reads, as hardware does when it asserts
+// the line.
+UC2RT_API void set_interrupt_prologue(uint32_t vector, void (*fn)());
 
 // ---- Interrupt objects (objects.cpp) ----------------------------------------------
 

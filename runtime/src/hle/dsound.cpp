@@ -1,6 +1,7 @@
 // DirectSound's audio-DSP plumbing (interim, until M5 replaces DirectSound).
 #include "cpu/time.h"
 #include "hle/registry.h"
+#include "hw/apu.h"
 #include "hw/mmio.h"
 
 using namespace uc2rt;
@@ -29,6 +30,10 @@ UC2_HLE(DspCommandMailbox) {
 // slower the longer it ran. The recorded time is moved back past the
 // timeout, so the first poll takes DirectSound's own forced path.
 UC2_HLE(DsoundStopWait) {
+  // With idle-voice reports (hw/apu.cpp) the hardware answers the wait as the
+  // console does, and forcing the stop could free a voice whose report is
+  // pending.
+  if (hw::apu::idle_reports()) return;
   const uint32_t voice = c.r[ECX];
   if (voice < 0x80000000u || voice >= 0x84000000u) return;  // kernel window only
   const uint16_t flags = M16(voice + 0x12);
