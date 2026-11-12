@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "cpu/thread.h"
+#include "fs/ini_tweaks.h"
 #include "fs/paths.h"
 #include "fs/vfs.h"
 #include "kernel/dispatch.h"
@@ -299,6 +300,7 @@ uint32_t open_or_create(uint32_t out_handle, uint32_t access, uint32_t oa, uint3
     f.dir = true;
   } else if (!host.empty()) {
     const bool rw = !r.readonly && ((access & WRITE_ACCESS) || truncate);
+    if (!r.readonly && !truncate) fs::apply_ini_tweaks(host);
     f.fd = ::open(host.c_str(), (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC | (truncate ? O_TRUNC : 0));
     if (f.fd < 0) return fail(STATUS_ACCESS_DENIED);
   }

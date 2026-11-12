@@ -20,6 +20,7 @@
 #include "cpu/eh.h"
 #include "cpu/indirect.h"
 #include "cpu/thread.h"
+#include "fs/ini_tweaks.h"
 #include "fs/vfs.h"
 #include "game.h"
 #include "gpu/display.h"
@@ -247,6 +248,7 @@ int run(const Options &o) {
   thread::init(phys, virt);
   kernel::init_thunks(xbe);
   fs::init(disc, config().data_dir);
+  fs::prepare_disc_overrides(disc, config().data_dir);
   hw::init();
   profiler::start();
   {  // SIGUSR1 (kill -USR1 <pid>): log what every guest thread waits on.

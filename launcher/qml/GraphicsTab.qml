@@ -207,6 +207,15 @@ ScrollView {
             section: "display"; key: "mangohud"; label: qsTr("Start with MangoHud")
             hint: qsTr("Runs the game under MangoHud when it is installed.")
         }
+        SettingCombo {
+            section: "gore"; key: "blood"; label: qsTr("Blood")
+            hint: qsTr("More: on-screen blood lasts longer and comes back sooner, and blood on walls and floors stays 4× as long. Maximum: longer still, 10×.")
+            defaultValue: "more"
+            options: [
+                {text: qsTr("Normal (original)"), value: "normal"}, {text: qsTr("More"), value: "more"},
+                {text: qsTr("Maximum"), value: "max"}
+            ]
+        }
         SettingSwitch {
             section: "game"; key: "skip_boot_waits"; label: qsTr("Skip boot screen waits")
             hint: qsTr("The startup screens otherwise hold for about 9 seconds with nothing to do.")
