@@ -44,6 +44,8 @@ GfxSettings load() {
   if (const char *e = std::getenv("UC2_ASPECT")) s.aspect = e;
   s.skip_boot_waits = t["game"]["skip_boot_waits"].value_or(true);
   s.blood = t["gore"]["blood"].value_or(std::string("more"));
+  s.model_detail = gr["model_detail"].value_or(std::string("max"));
+  if (const char *e = std::getenv("UC2_MODEL_DETAIL")) s.model_detail = e;
   if (const char *e = std::getenv("UC2_BLOOD")) s.blood = e;
   if (env_off("UC2_SKIP_BOOT_WAITS")) s.skip_boot_waits = false;
   const auto di = t["display"];

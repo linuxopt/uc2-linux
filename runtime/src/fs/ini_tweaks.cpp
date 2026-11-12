@@ -42,6 +42,14 @@ std::vector<Tweak> tweaks_for(const std::string &level) {
       {"[UCGameplay.UCPlayerController]", "NextScreenBloodTime", max ? "0.25" : more ? "0.5" : "1.0"},
       {"[Engine.LevelInfo]", "DecalStayScale", max ? "10.0" : more ? "4.0" : "1.0"},
   };
+  // [graphics] model_detail: the textures' full resolution for characters,
+  // weapons and the world, and no detail dropped when the frame rate dips.
+  const bool full = gpu::gfx_settings().model_detail == "max";
+  for (const char *k : {"TextureDetailTerrain", "TextureDetailWeaponSkin", "TextureDetailPlayerSkin",
+                        "TextureDetailWorld", "TextureDetailRenderMap"})
+    t.push_back({"[XboxDrv.XboxClient]", k, full ? "UltraHigh" : "Normal"});
+  t.push_back({"[XboxDrv.XboxClient]", "TextureDetailInterface", full ? "UltraHigh" : "High"});
+  t.push_back({"[XboxDrv.XboxClient]", "MinDesiredFrameRate", full ? "0.000000" : "30.000000"});
   return t;
 }
 
@@ -137,7 +145,7 @@ bool apply_ini_tweaks(const std::string &host_path) {
   bool changed = false;
   const std::string out = tweak_text(ss.str(), level, &changed);
   if (!changed || !write_atomic(host_path, out)) return false;
-  log("fs: blood %s: set in %s", level.c_str(), host_path.c_str());
+  log("fs: settings (blood %s, model detail %s) set in %s", level.c_str(), gpu::gfx_settings().model_detail.c_str(), host_path.c_str());
   return true;
 }
 
@@ -163,7 +171,7 @@ void prepare_disc_overrides(Uc2Disc *disc, const std::string &data_dir) {
     std::string text(st.size, '\0');
     if (uc2fs_read(disc, rel, 0, text.data(), st.size) != int64_t(st.size)) continue;
     bool changed = false;
-    const std::string out = valid_level(level) && level != "normal" ? tweak_text(text, level, &changed) : text;
+    const std::string out = valid_level(level) ? tweak_text(text, level, &changed) : text;
     if (!changed) {  // nothing to change: the disc's file as it is
       if (!existing.empty()) std::remove(host.c_str());
       continue;
@@ -172,7 +180,7 @@ void prepare_disc_overrides(Uc2Disc *disc, const std::string &data_dir) {
     if (want == existing) continue;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(host).parent_path(), ec);
-    if (write_atomic(host, want)) log("fs: blood %s: override of D:/%s written", level.c_str(), rel);
+    if (write_atomic(host, want)) log("fs: settings (blood %s, model detail %s): override of D:/%s written", level.c_str(), gpu::gfx_settings().model_detail.c_str(), rel);
   }
 }
 

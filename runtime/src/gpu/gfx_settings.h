@@ -26,6 +26,9 @@ struct GfxSettings {
   // 3D view and picture shape: auto (the window's), 4:3, 16:9, 16:10, 21:9,
   // 32:9, stretch (the 4:3 picture stretched to the window).
   std::string aspect = "auto";
+  // [graphics] model_detail: normal (the game's), max (full-resolution
+  // character, weapon and world textures; fs/ini_tweaks.cpp).
+  std::string model_detail = "max";
   // [gore] blood: normal (the game's), more, max (fs/ini_tweaks.cpp).
   std::string blood = "more";
   // [game]: skip the ~9 s the boot screens hold for.

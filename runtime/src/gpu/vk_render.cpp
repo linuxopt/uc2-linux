@@ -893,6 +893,18 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   if (!texture::decode(d, &data, &offs)) return nullptr;
   if (t.im.img) g.garbage[g.frame & 1].push_back(t.im);
   t.im = Image{};
+  {  // UC2_GPU_TEX_STATS: how many texels the textures the game uses have
+    static const bool stats = std::getenv("UC2_GPU_TEX_STATS") != nullptr;
+    static uint64_t n = 0, texels = 0, big = 0;
+    if (stats) {
+      n++;
+      texels += uint64_t(d.width) * d.height;
+      big += d.width * d.height >= 512u * 512u;
+      if (n % 500 == 0)
+        log("gpu: textures made: %llu, %.1f Mtexels (top level), %llu of 512x512 or more", (unsigned long long)n,
+            double(texels) / 1e6, (unsigned long long)big);
+    }
+  }
   if (!make_image(&t.im, vk_format(d.out), d.width, d.height, d.levels, d.cube,
                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, d.depth)) {
     t.im = Image{};

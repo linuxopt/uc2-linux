@@ -208,6 +208,12 @@ ScrollView {
             hint: qsTr("Runs the game under MangoHud when it is installed.")
         }
         SettingCombo {
+            section: "graphics"; key: "model_detail"; label: qsTr("Model and texture detail")
+            hint: qsTr("Maximum: characters, weapons and levels at their textures' full resolution, and no detail dropped when the frame rate dips. HD texture packs go further.")
+            defaultValue: "max"
+            options: [{text: qsTr("Normal (original)"), value: "normal"}, {text: qsTr("Maximum"), value: "max"}]
+        }
+        SettingCombo {
             section: "gore"; key: "blood"; label: qsTr("Blood")
             hint: qsTr("More: on-screen blood lasts longer and comes back sooner, and blood on walls and floors stays 4× as long. Maximum: longer still, 10×.")
             defaultValue: "more"
