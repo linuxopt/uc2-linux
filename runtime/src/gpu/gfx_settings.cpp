@@ -43,6 +43,8 @@ GfxSettings load() {
   const auto di = t["display"];
   s.fps_limit = int(di["fps_limit"].value_or(int64_t(60)));
   s.vsync = di["vsync"].value_or(std::string("on"));
+  s.mode = di["mode"].value_or(std::string("borderless"));
+  if (const char *e = std::getenv("UC2_WINDOW_MODE")) s.mode = e;
   if (const char *e = std::getenv("UC2_FPS_LIMIT")) s.fps_limit = std::atoi(e);
   if (const char *e = std::getenv("UC2_VSYNC")) s.vsync = e;
   s.fps_limit = std::clamp(s.fps_limit, 0, 1000);
@@ -69,12 +71,12 @@ GfxSettings load() {
   s.aa = (s.aa_name == "fxaa" || s.aa_name == "smaa") ? PostAA::Fxaa : PostAA::Off;
   s.texture_filter = tf == "bilinear" ? TexFilter::Bilinear : tf == "trilinear" ? TexFilter::Trilinear : TexFilter::Default;
   log("gpu: graphics: internal resolution %s, upscaler %s%s, sharpening %d%%, anti-aliasing %s%s, "
-      "anisotropy %gx, LOD bias %g, texture filter %s, shader cache %s; frame rate limit %d, vsync %s",
+      "anisotropy %gx, LOD bias %g, texture filter %s, shader cache %s; frame rate limit %d, vsync %s, window %s",
       s.internal_scale ? (std::to_string(int(s.internal_scale)) + "x").c_str() : "match window", u.c_str(),
       u == "nis" ? " (not available: FSR 1)" : "", int(s.sharpening * 100.0f + 0.5f), s.aa_name.c_str(),
       s.aa_name == "smaa" ? " (FXAA for now)" : s.aa_name.rfind("msaa", 0) == 0 ? " (not available: off)" : "",
       double(s.anisotropy), double(s.lod_bias), tf.c_str(), s.shader_cache ? "on" : "off", s.fps_limit,
-      s.vsync.c_str());
+      s.vsync.c_str(), s.mode.c_str());
   return s;
 }
 

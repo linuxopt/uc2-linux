@@ -97,3 +97,19 @@ Symptom: the frame rate read 60, but movement stuttered. The vblank log
   - Indirect calls binary-searched the function table; a direct-mapped
     cache of atomic words now sits in front of the search.
   - The per-frame texture content hash runs four lanes at once.
+
+## What reaches the screen
+
+- `display: on screen` (every 600 frames, gpu/display.cpp) counts frames that
+  reached the screen a refresh or more after the one before. It uses
+  `VK_KHR_present_id` and `VK_KHR_present_wait`, with a thread that waits for
+  each present in turn. On X11 with a compositor, a windowed present
+  completes when the compositor has the frame, not at scan-out.
+- The launcher's `[display] mode` (borderless by default, fullscreen,
+  windowed) is now applied; `UC2_WINDOW_MODE` overrides it, and Alt+Enter or
+  F11 toggles it while playing. Fullscreen lets xfwm4 (and other compositors
+  that unredirect fullscreen windows) get out of the way, a common source of
+  judder for windowed Vulkan games.
+- The guest's clocks (`KeQueryPerformanceCounter`, rdtsc,
+  `KeQuerySystemTime`) all read the host's monotonic clock, so the game's
+  frame times follow the paced flips.

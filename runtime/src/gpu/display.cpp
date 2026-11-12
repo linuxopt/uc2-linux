@@ -21,6 +21,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <chrono>
+#include <thread>
+#include <string>
 #include <vector>
 
 namespace uc2rt::display {
@@ -57,7 +60,66 @@ void read_refresh() {
   const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_window));
   const double hz = m ? double(m->refresh_rate) : 0.0;
   if (hz != g_refresh_hz.exchange(hz)) log("display: monitor refresh %.3f Hz", hz);
-}  // frames not shown: no swapchain image free
+}
+
+// When frames reach the screen (VK_KHR_present_wait): a thread waits for each
+// present in turn and logs, every 600, how many came a refresh or more late.
+bool g_present_wait = false;
+std::atomic<uint64_t> g_present_id{0};
+std::mutex g_sc_mu;  // the swapchain, while the waiter uses it
+
+void present_waiter() {
+  auto wait = reinterpret_cast<PFN_vkWaitForPresentKHR>(vkGetDeviceProcAddr(g_vk.device, "vkWaitForPresentKHR"));
+  if (!wait) return;
+  using clock = std::chrono::steady_clock;
+  uint64_t id = 1, n = 0, late = 0;
+  clock::time_point last{};
+  double longest = 0.0;
+  int timeouts = 0;
+  for (;;) {
+    if (g_present_id.load(std::memory_order_acquire) < id) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
+    VkResult r;
+    {
+      std::lock_guard<std::mutex> lk(g_sc_mu);
+      r = wait(g_vk.device, g_vk.swapchain, id, 20'000'000);
+    }
+    if (r == VK_TIMEOUT) {
+      // A present to a swapchain that was since replaced never completes.
+      if (++timeouts >= 10) id = g_present_id.load(std::memory_order_acquire) + 1, last = {};
+      continue;
+    }
+    timeouts = 0;
+    const auto now = clock::now();
+    if (r == VK_SUCCESS && last != clock::time_point{}) {
+      const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+      const double hz = g_refresh_hz.load();
+      if (ms > 1.5 * 1000.0 / (hz > 1.0 ? hz : 60.0)) late++;
+      longest = std::max(longest, ms);
+      if (++n % 600 == 0) {
+        log("display: on screen: %llu of 600 frames a refresh or more late, longest %.1f ms",
+            (unsigned long long)late, longest);
+        late = 0;
+        longest = 0.0;
+      }
+    }
+    last = now;
+    id++;
+  }
+}
+
+void apply_window_mode(const std::string &mode) {
+  const bool full = mode == "borderless" || mode == "fullscreen";
+  if (mode == "fullscreen") {  // the desktop's own mode: no mode switch on X11
+    SDL_SetWindowFullscreenMode(g_window, SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(g_window)));
+  } else {
+    SDL_SetWindowFullscreenMode(g_window, nullptr);  // borderless desktop fullscreen
+  }
+  SDL_SetWindowFullscreen(g_window, full);
+  log("display: window mode %s", full ? mode.c_str() : "windowed");
+}
 uint32_t g_game_w = 640, g_game_h = 480;
 VkContext g_ctx;
 
@@ -154,6 +216,7 @@ bool create_swapchain() {
   ci.clipped = VK_TRUE;
   ci.oldSwapchain = g_vk.swapchain;
   VkSwapchainKHR sc;
+  std::lock_guard<std::mutex> sc_lk(g_sc_mu);
   if (vkCreateSwapchainKHR(g_vk.device, &ci, nullptr, &sc) != VK_SUCCESS) return false;
   if (g_vk.swapchain) vkDestroySwapchainKHR(g_vk.device, g_vk.swapchain, nullptr);
   g_vk.swapchain = sc;
@@ -191,7 +254,24 @@ bool init_vulkan() {
   qci.pQueuePriorities = &prio;
   // The renderer's needs: dynamic rendering (1.3), push descriptors, BC
   // (DXT) textures, depth clamp (the Xbox does not clip at the near plane).
-  const char *dext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+  const char *dext[4] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+  uint32_t ndext = 2;
+  {
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> props(n);
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, nullptr, &n, props.data());
+    auto has = [&](const char *name) {
+      for (const auto &p : props)
+        if (!std::strcmp(p.extensionName, name)) return true;
+      return false;
+    };
+    g_present_wait = has(VK_KHR_PRESENT_ID_EXTENSION_NAME) && has(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    if (g_present_wait) {
+      dext[ndext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+      dext[ndext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+    }
+  }
   VkPhysicalDeviceFeatures have{};
   vkGetPhysicalDeviceFeatures(g_vk.phys, &have);
   VkPhysicalDeviceFeatures want{};
@@ -206,13 +286,21 @@ bool init_vulkan() {
   g_ctx.bc = have.textureCompressionBC;
   VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   f13.dynamicRendering = VK_TRUE;
+  VkPhysicalDevicePresentWaitFeaturesKHR fpw{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
+  VkPhysicalDevicePresentIdFeaturesKHR fpi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, &fpw};
+  if (g_present_wait) {
+    VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fpi};
+    vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+    g_present_wait = fpi.presentId && fpw.presentWait;
+    if (g_present_wait) f13.pNext = &fpi;
+  }
   VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
   f2.features = want;
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = &f2;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = 2;
+  dci.enabledExtensionCount = g_present_wait ? ndext : 2;
   dci.ppEnabledExtensionNames = dext;
   if (vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.device) != VK_SUCCESS) return fail("vkCreateDevice failed");
   vkGetDeviceQueue(g_vk.device, g_vk.qfamily, 0, &g_vk.queue);
@@ -235,6 +323,7 @@ bool init_vulkan() {
   VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
   vkCreateFence(g_vk.device, &fci, nullptr, &g_vk.fence);
   if (!create_swapchain()) return fail("cannot create the swapchain");
+  if (g_present_wait) std::thread(present_waiter).detach();
   return true;
 }
 
@@ -280,6 +369,7 @@ bool init(const std::string &title, uint32_t width, uint32_t height) {
   }
   g_headless = false;
   read_refresh();
+  apply_window_mode(gpu::gfx_settings().mode);
   input::init();
   hw::apu::open_output();
   return true;
@@ -310,6 +400,12 @@ void run_events(bool (*done)()) {
       }
       if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) g_resized = true;
       if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) read_refresh();
+      // Alt+Enter or F11: between fullscreen and a window.
+      if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+          (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
+        const bool full = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+        apply_window_mode(full ? "windowed" : "borderless");
+      }
     }
     input::refresh();
   }
@@ -478,7 +574,11 @@ bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, u
   pi.swapchainCount = 1;
   pi.pSwapchains = &g_vk.swapchain;
   pi.pImageIndices = &idx;
+  const uint64_t pid = g_present_id.load(std::memory_order_relaxed) + 1;
+  VkPresentIdKHR pidi{VK_STRUCTURE_TYPE_PRESENT_ID_KHR, nullptr, 1, &pid};
+  if (g_present_wait) pi.pNext = &pidi;
   r = vkQueuePresentKHR(g_vk.queue, &pi);
+  if (g_present_wait && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) g_present_id.store(pid, std::memory_order_release);
   if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) g_resized = true;
   return true;
 }

@@ -25,6 +25,7 @@ struct GfxSettings {
   // [display]
   int fps_limit = 60;          // flips per second the game may make; 0 = unlimited
   std::string vsync = "on";    // on (FIFO), mailbox, off (immediate)
+  std::string mode = "borderless";  // borderless, fullscreen, windowed
 };
 
 const GfxSettings &gfx_settings();
