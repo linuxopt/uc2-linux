@@ -125,16 +125,23 @@ bool create_swapchain() {
   ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ci.preTransform = caps.currentTransform;
   ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-  // Mailbox when the driver has it (vsynced, never throttles the producer),
-  // else FIFO. Either way acquire never waits (see acquire()).
+  // The Display tab's VSync: on = FIFO (every frame shown, evenly paced),
+  // mailbox (vsynced, newest frame wins), off = immediate (may tear). FIFO
+  // when the driver lacks the one chosen. Either way acquire never waits
+  // (see acquire()); the game itself is paced by its frame-rate limit.
   ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   {
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, nullptr);
     std::vector<VkPresentModeKHR> modes(n);
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, modes.data());
-    for (VkPresentModeKHR m : modes)
-      if (m == VK_PRESENT_MODE_MAILBOX_KHR) ci.presentMode = m;
+    auto has = [&](VkPresentModeKHR m) { return std::find(modes.begin(), modes.end(), m) != modes.end(); };
+    const std::string &v = gpu::gfx_settings().vsync;
+    if (v == "mailbox" && has(VK_PRESENT_MODE_MAILBOX_KHR)) ci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+    if (v == "off") {
+      if (has(VK_PRESENT_MODE_IMMEDIATE_KHR)) ci.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+      else if (has(VK_PRESENT_MODE_MAILBOX_KHR)) ci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+    }
   }
   ci.clipped = VK_TRUE;
   ci.oldSwapchain = g_vk.swapchain;

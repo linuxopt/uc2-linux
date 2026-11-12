@@ -1171,6 +1171,89 @@ bool dump_this_frame() {
   return false;
 }
 
+// UC2_DUMP_RUN=s,n: n consecutive frames from the first after s seconds,
+// copied on the GPU without waiting and written out once the run is over,
+// so the capture doesn't slow the game down (frames show what a player sees).
+struct RunCapture {
+  double at = -1.0;
+  long want = 0;
+  std::vector<Buffer> bufs;
+  std::vector<uint64_t> frame_of;
+  uint32_t w = 0, h = 0;
+  bool done = false;
+};
+RunCapture &run_capture() {
+  static RunCapture &r = *[] {
+    auto *c = new RunCapture;
+    if (const char *s = std::getenv("UC2_DUMP_RUN")) {
+      char *e = nullptr;
+      c->at = std::strtod(s, &e);
+      if (e && *e == ',') c->want = std::clamp(std::strtol(e + 1, nullptr, 10), 0l, 600l);
+    }
+    return c;
+  }();
+  return r;
+}
+
+// Records this frame's copy when a run is being captured; true when the run
+// is complete (write_run then writes it).
+bool record_run(const Image &im, uint32_t w, uint32_t h) {
+  RunCapture &r = run_capture();
+  if (r.done || r.want <= 0) return false;
+  static const auto t0 = std::chrono::steady_clock::now();
+  if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < r.at) return false;
+  if (r.bufs.empty()) {
+    r.w = w;
+    r.h = h;
+    r.bufs.resize(size_t(r.want));
+    for (Buffer &b : r.bufs)
+      if (!make_buffer(&b, VkDeviceSize(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+        log("gpu: frame run capture: out of memory");
+        r.done = true;
+        return false;
+      }
+  }
+  if (w != r.w || h != r.h) return false;
+  const size_t i = r.frame_of.size();
+  VkBufferImageCopy c{};
+  c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  c.imageExtent = {w, h, 1};
+  vkCmdCopyImageToBuffer(g.cmd, im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r.bufs[i].buf, 1, &c);
+  r.frame_of.push_back(g.frame);
+  return r.frame_of.size() == r.bufs.size();
+}
+
+void write_run() {
+  RunCapture &r = run_capture();
+  vkDeviceWaitIdle(g.vk->device);
+  const char *dir = std::getenv("UC2_DUMP_DIR");
+  for (size_t i = 0; i < r.bufs.size(); i++) {
+    const std::string path = std::string(dir ? dir : ".") + "/frame-" + std::to_string(r.frame_of[i]) + ".ppm";
+    FILE *f = std::fopen(path.c_str(), "wb");
+    if (!f) continue;
+    std::fprintf(f, "P6\n%u %u\n255\n", r.w, r.h);
+    std::vector<uint8_t> row(size_t(r.w) * 3);
+    for (uint32_t y = 0; y < r.h; y++) {
+      const uint8_t *p = r.bufs[i].map + size_t(y) * r.w * 4;
+      for (uint32_t x = 0; x < r.w; x++) {
+        row[3 * x] = p[4 * x + 2];
+        row[3 * x + 1] = p[4 * x + 1];
+        row[3 * x + 2] = p[4 * x];
+      }
+      std::fwrite(row.data(), 1, row.size(), f);
+    }
+    std::fclose(f);
+  }
+  log("gpu: frame run of %zu frames (%llu-%llu) written", r.bufs.size(), (unsigned long long)r.frame_of.front(),
+      (unsigned long long)r.frame_of.back());
+  for (Buffer &b : r.bufs) {
+    vkDestroyBuffer(g.vk->device, b.buf, nullptr);
+    vkFreeMemory(g.vk->device, b.mem, nullptr);
+  }
+  r.bufs.clear();
+  r.done = true;
+}
+
 void record_readback(const Image &im, uint32_t w, uint32_t h) {
   const VkDeviceSize need = VkDeviceSize(w) * h * 4;
   if (g_readback.size < need) {
@@ -1459,8 +1542,11 @@ bool report(uint32_t va) {
   // UC2_GPU_NO_VISIBILITY: every visibility test passes (diagnostics).
   static const bool off = std::getenv("UC2_GPU_NO_VISIBILITY") != nullptr;
   if (off || !init_once() || !g.queries) return false;
-  const auto it = g.last_count.find(va);
-  M32(va + 8) = it == g.last_count.end() ? 0x4000u : it->second;
+  // Visible until this test's own count is known (written when the frame
+  // ends: flip). The game hands its test slots to different objects from
+  // frame to frame, so an earlier count at this address is another object's;
+  // answering with it made objects blink in and out.
+  M32(va + 8) = 0x4000u;
   g.reports.push_back({va, g.counting});
   g.reports_total++;
   return true;
@@ -1518,6 +1604,18 @@ void flip(const KelvinState &s) {
   si.commandBufferCount = 1;
   si.pCommandBuffers = &g.upload;
   vkQueueSubmit(g.vk->queue, 1, &si, VK_NULL_HANDLE);
+  // UC2_GPU_FLIPLOG2=s: from s seconds, 40 flips in a row: which surface the
+  // renderer would show, which is bound, and the CRTC scan-out address.
+  if (const char *fl = std::getenv("UC2_GPU_FLIPLOG2")) {
+    static const auto t0 = std::chrono::steady_clock::now();
+    static int left = 40;
+    if (left > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= std::atof(fl)) {
+      left--;
+      log("gpu: flip %llu: last drawn 0x%08x, bound 0x%08x, CRTC start 0x%08x, vblanks %llu, draws %llu",
+          (unsigned long long)g.frame, g.color ? g.color->offset : 0, s.r(SURFACE_COLOR_OFFSET),
+          M32(0xFD600800u), (unsigned long long)display::frames(), (unsigned long long)g.draws);
+    }
+  }
   if (std::getenv("UC2_GPU_FLIPLOG") && g.frame < 2000 && g.frame % 100 == 0) {
     std::string t;
     for (auto &[off, tg] : g.colors) t += " " + std::to_string(off) + "(" + std::to_string(tg.im.w) + ")";
@@ -1537,15 +1635,23 @@ void flip(const KelvinState &s) {
     transition(g.cmd, shown->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const bool dump = dump_this_frame();
     if (dump) record_readback(shown->im, shown->used_w, shown->used_h);
+    const bool run_done = record_run(shown->im, shown->used_w, shown->used_h);
     display::present(g.cmd, shown->im.img, shown->im.view, shown->used_w, shown->used_h, shown->im.w,
                      shown->im.h, g.fence);
     if (dump) write_readback(shown->used_w, shown->used_h);
+    if (run_done) write_run();
   } else {
     vkEndCommandBuffer(g.cmd);
     VkSubmitInfo s2{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     s2.commandBufferCount = 1;
     s2.pCommandBuffers = &g.cmd;
     vkQueueSubmit(g.vk->queue, 1, &s2, g.fence);
+  }
+  // The frame's visibility tests get their pixel counts now, before the game
+  // starts its next frame (which is when it reads them).
+  if (!g.reports.empty()) {
+    vkWaitForFences(g.vk->device, 1, &g.fence, VK_TRUE, UINT64_MAX);
+    resolve_reports();
   }
   g.recording = false;
   g.color = g.depth = nullptr;

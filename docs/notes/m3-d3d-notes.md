@@ -116,15 +116,36 @@ to find what a mode is used for.
 `GET_REPORT` pixel counts come from Vulkan occlusion queries. Each draw made
 while `SET_ZPASS_PIXEL_COUNT_ENABLE` is on gets a query, and
 `CLEAR_REPORT_VALUE` (type 1) starts a new count.
-- A report is written at once with the last count known for its address
-  (0x4000, "visible", the first time) and status done.
-- The real count is written once the frame's fence signals, at the next
-  frame's start, and becomes the address's known count. Its resolution is
-  divided by the square of the internal scale.
+- A report is written at once as 0x4000 ("visible") with status done.
+- The frame's real counts are written at its flip, once its fence signals,
+  before the game starts the next frame (that's when it reads them). Counts
+  are divided by the square of the internal scale.
+- The game uses the results to cull objects, and it gives its test slots to
+  different objects from frame to frame. Answering a test with an earlier
+  count at the same address handed it another object's result, so
+  characters, statues and banners blinked in and out every other frame (about
+  50,000 changed pixels per frame in a 60-frame capture, against about 1,000
+  with the tests answered correctly).
 - A test never waits on the host GPU. The game polls reports in loops, and
   waiting there would deadlock, since nothing is submitted while it polls.
-  Results are one frame late, which visibility uses tolerate.
+  A read in the same frame as its test sees "visible".
 - Without precise occlusion queries, any passing draw counts as 0x4000.
 
 In a CTF-Aqueduct match about 70% of the tests come back hidden: glows and
 lights behind walls. The frame log reports totals every 600 frames.
+
+## Frame pacing
+
+`FLIP_STALL` makes the console's GPU wait for the display to take the frame,
+which holds the game to the refresh rate. Run straight through, the game
+flipped about 80 times a second, and the 60 Hz window showed an uneven
+subset (judder). The kick-off that runs into `FLIP_STALL` now waits, after
+the command lock is released and without the CPU token, for the frame's slot
+under the Display tab's frame-rate limit (`[display] fps_limit`, default 60;
+0 is unlimited). Measured: flips 16.67 ms apart on average. The VSync option
+picks the present mode (on = FIFO, mailbox, off = immediate).
+
+`UC2_DUMP_RUN=s,n` captures n consecutive frames from s seconds without
+stalling (GPU copies, written out at the end): the tool for finding what
+blinks between frames. `UC2_DUMP_TIMES` waits for each frame and so lets the
+game's clock run on between dumps.

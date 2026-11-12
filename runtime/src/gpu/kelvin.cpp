@@ -4,6 +4,7 @@
 
 #include <cstring>
 
+#include "gpu/pfifo.h"
 #include "gpu/render.h"
 
 namespace uc2rt::gpu {
@@ -118,6 +119,7 @@ void kelvin_method(uint32_t m, uint32_t data) {
       return;
     case FLIP_STALL:
       render::flip(g_s);
+      note_flip();
       return;
     default:
       break;

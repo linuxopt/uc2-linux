@@ -21,6 +21,8 @@ void put_written(uint32_t put);
 void poll();
 // The driver resumed PGRAPH (NV_PGRAPH_FIFO = 1) after handling a trap.
 void pgraph_resumed();
+// FLIP_STALL was run: the kick-off waits for the frame's slot (pfifo.cpp).
+void note_flip();
 
 // One decoded method: subchannel, method offset, the data word.
 using MethodHandler = void (*)(uint32_t subch, uint32_t method, uint32_t data);

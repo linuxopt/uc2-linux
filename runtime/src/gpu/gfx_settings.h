@@ -22,6 +22,9 @@ struct GfxSettings {
   float anisotropy = 16.0f;  // 1 = off
   float lod_bias = 0.0f;
   bool shader_cache = true;
+  // [display]
+  int fps_limit = 60;          // flips per second the game may make; 0 = unlimited
+  std::string vsync = "on";    // on (FIFO), mailbox, off (immediate)
 };
 
 const GfxSettings &gfx_settings();

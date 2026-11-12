@@ -2,13 +2,18 @@
 
 #include <uc2rt/guest.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <map>
 #include <mutex>
 #include <string>
 #include <cstdio>
 #include <cstdlib>
 
+#include "cpu/token.h"
+#include "gpu/gfx_settings.h"
 #include "gpu/kelvin.h"
 #include "hw/mmio.h"
 #include "mem/guest_memory.h"
@@ -181,7 +186,42 @@ void poll() {
   put_written(put);
 }
 
+// FLIP_STALL: on the console the GPU stalls there until the display has
+// taken the frame (the next vertical blank), which holds the game to the
+// refresh rate. The kick-off that ran into it waits here, after the command
+// lock is released and without the CPU token, until the frame's slot under
+// the frame-rate limit (Display tab; 0 = unlimited).
+namespace {
+std::atomic<bool> g_flip_pending{false};
+
+void pace_flip() {
+  if (!g_flip_pending.exchange(false, std::memory_order_acq_rel)) return;
+  const int limit = gfx_settings().fps_limit;
+  if (limit <= 0) return;
+  using clock = std::chrono::steady_clock;
+  static clock::time_point next = clock::now();
+  const auto period = std::chrono::nanoseconds(1000000000ll / limit);
+  const auto now = clock::now();
+  if (next > now + 4 * period) next = now;  // a long pause (loading): don't race to catch up
+  if (next > now) {
+    blocking_region br;
+    std::this_thread::sleep_until(next);
+  }
+  next = std::max(next, now) + period;
+}
+
+}  // namespace
+
+void note_flip() { g_flip_pending.store(true, std::memory_order_release); }
+
+namespace {
+struct PaceAfter {
+  ~PaceAfter() { pace_flip(); }
+};
+}  // namespace
+
 void put_written(uint32_t put) {
+  PaceAfter pace;  // runs after the lock below is released
   std::lock_guard<std::mutex> lk(g_mu);
   g_last_put = put;
   if (g_get == 0) g_get = put & PHYS_MASK;  // first kick: nothing before it is known
@@ -197,6 +237,7 @@ void put_written(uint32_t put) {
 }
 
 void pgraph_resumed() {
+  PaceAfter pace;
   std::lock_guard<std::mutex> lk(g_mu);
   if (!g_stalled || (M32(PGRAPH_INTR) & PGRAPH_INTR_ERROR)) return;
   g_stalled = false;
