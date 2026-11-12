@@ -189,6 +189,9 @@ UC2RT_API bool queue_user_apc(GuestThread *t, uint32_t routine, uint32_t context
 
 // Number of host waiters blocked on `obj` (tests).
 UC2RT_API size_t waiter_count(uint32_t obj);
+// Diagnostics (SIGUSR1): logs every blocked wait and every guest thread with
+// the code addresses on its stack.
+UC2RT_API void log_wait_state();
 
 // cpu/thread.cpp: the thread has terminated (its SignalState is already 1):
 // wakes its waiters and abandons the mutants it owns. Token held.

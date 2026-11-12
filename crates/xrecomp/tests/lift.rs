@@ -97,6 +97,7 @@ fn function_flags_dead_at_ret_unless_profile_says_live_out() {
                 hle: None,
                 trace: false,
                 hook: None,
+                hook_exit: None,
             },
         )]),
     };

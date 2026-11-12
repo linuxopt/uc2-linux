@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <deque>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -332,6 +333,39 @@ void thread_terminated(GuestThread &t) {
     M32(m + kmutant::OwnerThread) = 0;
     M8(m + kmutant::Abandoned) = 1;
     wake_locked(m);
+  }
+}
+
+void log_wait_state() {
+  // Code addresses on a guest stack: dwords that point into the XBE's code
+  // (0x11000-0x395000), most recent first: the likely return addresses.
+  auto stack_trail = [](uint32_t esp) {
+    std::string out;
+    char buf[16];
+    int found = 0;
+    for (uint32_t i = 0; i < 256 && found < 12; i++) {
+      const uint32_t v = M32(esp + 4 * i);
+      if (v < 0x11000u || v >= 0x395000u) continue;
+      std::snprintf(buf, sizeof buf, " %06x", v);
+      out += buf;
+      found++;
+    }
+    return out;
+  };
+  std::lock_guard<std::mutex> lk(g_mu);
+  log("waits: %zu objects with blocked waiters", g_waiters.size());
+  for (const auto &[obj, list] : g_waiters)
+    for (const Waiter *w : list) {
+      GuestThread *t = thread::from_kthread(w->kthread);
+      log("waits:   thread %u (start 0x%06x) waits on 0x%08x (type %u, state %d)%s of %u; stack:%s", t ? t->id : 0,
+          t ? t->sched.label : 0, obj, unsigned(M8(obj + disp::Type)), state(obj), w->all ? " all" : "", w->n,
+          t ? stack_trail(t->ctx.r[ESP]).c_str() : "");
+    }
+  for (const auto &[t, host] : thread::all_threads()) {
+    (void)host;
+    log("waits: thread %u (start 0x%06x) token %u irql %u in_runtime %u suspend %u; stack:%s", t->id, t->sched.label,
+        unsigned(t->sched.holds), unsigned(t->sched.irql), unsigned(t->sched.in_runtime),
+        unsigned(t->sched.suspend_count), stack_trail(t->ctx.r[ESP]).c_str());
   }
 }
 

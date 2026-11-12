@@ -1,7 +1,8 @@
 // The launcher's [graphics] settings (settings.toml), read once when the
 // game starts. Environment variables override some of them for testing:
 // UC2_RES_SCALE (internal_scale), UC2_UPSCALER, UC2_SHARPEN (0-100),
-// UC2_AA, UC2_SHADER_CACHE (0 turns the cache off).
+// UC2_AA, UC2_SHADER_CACHE (0 turns the cache off), UC2_ASPECT,
+// UC2_SKIP_BOOT_WAITS (0 keeps them).
 #pragma once
 #include <string>
 
@@ -22,6 +23,11 @@ struct GfxSettings {
   float anisotropy = 16.0f;  // 1 = off
   float lod_bias = 0.0f;
   bool shader_cache = true;
+  // 3D view and picture shape: auto (the window's), 4:3, 16:9, 16:10, 21:9,
+  // 32:9, stretch (the 4:3 picture stretched to the window).
+  std::string aspect = "auto";
+  // [game]: skip the ~9 s the boot screens hold for.
+  bool skip_boot_waits = true;
   // [display]
   int fps_limit = 60;          // flips per second the game may make; 0 = unlimited
   std::string vsync = "on";    // on (FIFO), mailbox, off (immediate)

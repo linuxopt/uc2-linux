@@ -150,6 +150,7 @@ fn lift(
                 hle: None,
                 trace: false,
                 hook: None,
+                hook_exit: None,
             })
             .trace = true;
     }

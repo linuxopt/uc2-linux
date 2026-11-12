@@ -33,6 +33,7 @@ constexpr uint32_t NV_PCRTC_INTR_0 = 0xFD600100u, NV_PCRTC_INTR_EN_0 = 0xFD60014
 constexpr uint32_t GPU_VECTOR = 0x30 + 3;
 
 std::atomic<uint64_t> g_vblank_seq{0};
+std::atomic<bool> g_dump_waits{false};
 std::mutex g_vblank_mu;
 std::condition_variable g_vblank_cv;
 
@@ -75,6 +76,20 @@ void start_vblank() {
         }
       }
       if (ticks % 300 == 0) token::log_shares();
+      // SIGUSR1, or a GPU that has had almost no work for 10 s while the game
+      // runs (a hang behind a blank screen): log what every thread waits on.
+      if (g_dump_waits.exchange(false)) kernel::log_wait_state();
+      if (ticks % 300 == 0) {
+        static uint64_t last_methods = 0;
+        static int idle = 0;
+        const uint64_t m = gpu::methods_seen();
+        idle = (ticks > 3600 && m - last_methods < 50000) ? idle + 1 : 0;
+        last_methods = m;
+        if (idle == 2) {
+          log("hw: the GPU got almost no work for 10 s: logging thread state");
+          kernel::log_wait_state();
+        }
+      }
       if (ticks % 300 == 0 && std::getenv("UC2_GPU_HIST")) gpu::log_histogram();
       if (ticks % 300 == 0) apu::log_writes();
       if (ticks == 600 && std::getenv("UC2_APU_SCAN"))
@@ -90,6 +105,8 @@ void start_vblank() {
 }
 
 }  // namespace
+
+void request_wait_dump() { g_dump_waits = true; }
 
 uint64_t vblanks() { return g_vblank_seq.load(std::memory_order_acquire); }
 

@@ -28,6 +28,16 @@ UC2RT_API void run_events(bool (*done)());
 UC2RT_API void set_game_size(uint32_t width, uint32_t height);
 UC2RT_API void game_size(uint32_t *width, uint32_t *height);
 
+// The shape the game's 3D view and canvas are widened to ([graphics] aspect:
+// a fixed ratio, or the window's for "auto"), 4:3 when not widened: for a
+// back buffer other than 4:3, and while a full-screen movie plays. The
+// picture is shown at this shape.
+UC2RT_API double view_aspect();
+// The movie hooks: a movie file was opened (full screen: from \Movies, not
+// \Textures\Movies), and a movie frame was decoded.
+UC2RT_API void note_movie_opened(bool full_screen);
+UC2RT_API void note_movie_decoded();
+
 // Shows a frame filled with one colour (D3DCOLOR, 0xAARRGGBB): the first
 // renderer, until draws are translated.
 UC2RT_API void present_clear(uint32_t argb);

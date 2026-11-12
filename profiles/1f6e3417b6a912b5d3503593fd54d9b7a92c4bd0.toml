@@ -59,6 +59,37 @@ hook = "DsoundStopWait"
 name = "xact_stream_in_flight"
 hle = "XactStreamInFlight"
 
+# Widescreen ([graphics] aspect, runtime/src/hle/widescreen.cpp): the scene's
+# projection gets a wider horizontal field of view, the 2D canvas is laid out
+# wider (menus centred, the match HUD spread), and full-screen movies stay 4:3.
+[functions."0x001379c0"]
+name = "scene_projection"
+hook = "ProjectionEntry"
+hook_exit = "ProjectionExit"
+
+[functions."0x00099350"]
+name = "canvas_update"
+hook = "CanvasUpdateEntry"
+hook_exit = "CanvasUpdateExit"
+
+[functions."0x00142960"]
+name = "canvas_flush"
+hook = "CanvasFlush"
+
+[functions."0x00262187"]
+name = "xapi_create_file"
+hook = "MovieOpen"
+
+[functions."0x00030570"]
+name = "movie_decode_frame"
+hook = "MovieDecode"
+
+# The game's Sleep(ms): the boot screens' two fixed waits (about 9 s) are
+# skipped with [game] skip_boot_waits (runtime/src/hle/widescreen.cpp).
+[functions."0x00266885"]
+name = "xapi_sleep"
+hook = "BootSleep"
+
 # XAPI controller functions (XPP): opening and reading controllers go to the
 # runtime's SDL input (runtime/src/hle/xinput.cpp). XGetDevices and
 # XGetDeviceChanges stay original; the runtime keeps their record current.

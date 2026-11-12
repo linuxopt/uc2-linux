@@ -122,6 +122,15 @@ void apply_window_mode(const std::string &mode) {
 }
 uint32_t g_game_w = 640, g_game_h = 480;
 VkContext g_ctx;
+// The window's size in pixels (for the "auto" aspect, read on game threads).
+std::atomic<uint32_t> g_win_w{0}, g_win_h{0};
+// Full-screen movies are shown 4:3: the last movie opened, and when one last
+// decoded a frame.
+std::atomic<bool> g_movie_full{false};
+std::atomic<int64_t> g_movie_decoded_ns{0};
+int64_t now_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 bool fail(const char *what) {
   log("display: %s; running headless", what);
@@ -182,6 +191,8 @@ bool create_swapchain() {
     g_vk.extent = {uint32_t(std::max(w, 1)), uint32_t(std::max(h, 1))};
   }
   if (g_vk.extent.width == 0 || g_vk.extent.height == 0) return false;  // minimized
+  g_win_w = g_vk.extent.width;
+  g_win_h = g_vk.extent.height;
   VkSwapchainCreateInfoKHR ci{};
   ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
   ci.surface = g_vk.surface;
@@ -411,6 +422,23 @@ void run_events(bool (*done)()) {
   }
 }
 
+double view_aspect() {
+  constexpr double kNarrow = 4.0 / 3.0;
+  if (g_game_w * 3 != g_game_h * 4) return kNarrow;  // only a 4:3 back buffer is widened
+  if (g_movie_full && now_ns() - g_movie_decoded_ns < 250'000'000) return kNarrow;
+  const std::string &a = gpu::gfx_settings().aspect;
+  double r = kNarrow;
+  if (a == "16:9") r = 16.0 / 9.0;
+  else if (a == "16:10") r = 16.0 / 10.0;
+  else if (a == "21:9") r = 21.0 / 9.0;
+  else if (a == "32:9") r = 32.0 / 9.0;
+  else if (a == "auto" && g_win_w && g_win_h) r = double(g_win_w) / double(g_win_h);
+  return std::clamp(r, kNarrow, 32.0 / 9.0);
+}
+
+void note_movie_opened(bool full_screen) { g_movie_full = full_screen; }
+void note_movie_decoded() { g_movie_decoded_ns = now_ns(); }
+
 void set_game_size(uint32_t width, uint32_t height) {
   if (width == g_game_w && height == g_game_h) return;
   g_game_w = width;
@@ -511,9 +539,13 @@ bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, u
   barrier_on(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
              VK_PIPELINE_STAGE_TRANSFER_BIT);
-  // Letterboxed to the window, keeping the game's 4:3 picture.
-  const double aspect = double(g_game_w) / double(g_game_h);
+  // Letterboxed to the window at the picture's shape: the game's own (4:3),
+  // the widened view's (the game draws its 640x480 picture squeezed for it),
+  // or the window's (stretch).
   const uint32_t ww = g_vk.extent.width, wh = g_vk.extent.height;
+  const double aspect = gpu::gfx_settings().aspect == "stretch" ? double(ww) / double(wh)
+                        : view_aspect() > 4.0 / 3.0 + 0.01 ? view_aspect()
+                                                           : double(g_game_w) / double(g_game_h);
   uint32_t bw = ww, bh = uint32_t(ww / aspect);
   if (bh > wh) {
     bh = wh;

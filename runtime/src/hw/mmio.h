@@ -21,6 +21,8 @@ UC2RT_API void tick();
 // and a wait until the count passes `seq`. The period follows the monitor's
 // refresh rate when that is close to 60 Hz, else 60 Hz.
 UC2RT_API uint64_t vblanks();
+// Asks the vblank thread to log every guest thread's wait state (SIGUSR1).
+UC2RT_API void request_wait_dump();
 void wait_vblank_after(uint64_t seq);
 
 // The audio DSP's command mailbox: a dword in RAM where DirectSound posts a

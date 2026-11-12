@@ -15,6 +15,9 @@ pub struct FuncInfo {
     /// Calls the runtime handler of this name on entry (it observes or
     /// adjusts state and returns), then runs the function as usual.
     pub hook: Option<String>,
+    /// Calls the runtime handler of this name after the function returns
+    /// (ESP past the return address): it can adjust what the function left.
+    pub hook_exit: Option<String>,
 }
 
 /// A known benign hit of a whole-program check ([`crate::checks`]).
@@ -66,6 +69,8 @@ struct RawFunc {
     trace: bool,
     #[serde(default)]
     hook: Option<String>,
+    #[serde(default)]
+    hook_exit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +117,14 @@ impl Profile {
                     return Err(perr(format!("{addr:#x} has both hle and hook")));
                 }
             }
+            if let Some(h) = &f.hook_exit {
+                if !ident(h) {
+                    return Err(perr(format!("hook_exit name '{h}' of {addr:#x} is not an identifier")));
+                }
+                if f.hle.is_some() {
+                    return Err(perr(format!("{addr:#x} has both hle and hook_exit")));
+                }
+            }
             if let Some(h) = &f.hle {
                 if !ident(h) {
                     return Err(perr(format!("hle name '{h}' of {addr:#x} is not an identifier")));
@@ -131,6 +144,7 @@ impl Profile {
                     hle: f.hle,
                     trace: f.trace,
                     hook: f.hook,
+                    hook_exit: f.hook_exit,
                 },
             );
         }
@@ -224,6 +238,7 @@ flags_live_out = true
                 hle: None,
                 trace: false,
                 hook: None,
+                hook_exit: None,
             }
         );
     }

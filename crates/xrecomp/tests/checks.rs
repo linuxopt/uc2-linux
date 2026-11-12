@@ -125,6 +125,7 @@ fn report_lists_hits_unallowed_and_stale_allows() {
                 hle: None,
                 trace: false,
                 hook: None,
+                hook_exit: None,
             },
         )]),
         allow: vec![

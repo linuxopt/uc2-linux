@@ -207,6 +207,11 @@ ScrollView {
             section: "display"; key: "mangohud"; label: qsTr("Start with MangoHud")
             hint: qsTr("Runs the game under MangoHud when it is installed.")
         }
+        SettingSwitch {
+            section: "game"; key: "skip_boot_waits"; label: qsTr("Skip boot screen waits")
+            hint: qsTr("The startup screens otherwise hold for about 9 seconds with nothing to do.")
+            defaultValue: true
+        }
 
         SectionTitle { text: qsTr("Field of view") }
         SettingSlider {

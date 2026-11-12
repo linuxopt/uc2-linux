@@ -116,6 +116,15 @@ pub fn lift_function(p: &Program, f: &Function, cx: &LiftCtx) -> Result<String, 
         let prologue = format!("  uc2_hle(ctx, 0x{:08x}u, \"{h}\");\n", f.start);
         body = body.replacen(&head, &format!("{head}{prologue}"), 1);
     }
+    if let Some(h) = info.and_then(|i| i.hook_exit.as_deref()) {
+        // The body becomes `<name>_inner`; the wrapper runs it, then the
+        // exit hook (after the guest `ret`).
+        let inner = body.replacen(&head, &format!("static void {name}_inner(GuestContext *ctx) {{\n"), 1);
+        body = format!(
+            "{inner}{head}  {name}_inner(ctx);\n  uc2_hle(ctx, 0x{a:08x}u, \"{h}\");\n}}\n",
+            a = f.start
+        );
+    }
     if info.is_some_and(|i| i.trace) {
         // Traced: the body becomes `<name>_body`, wrapped by entry and
         // return logs (`@trace`, `@traceret`).
