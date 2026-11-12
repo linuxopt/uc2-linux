@@ -36,7 +36,7 @@ constexpr Input INPUTS[T_COUNT] = {
     {"weapon_prev", "Wheel Down"}};
 
 struct Settings {
-  bool keyboard_player1 = true;
+  bool keyboard_player1 = false;
   double sens_x = 8.0, sens_y = 8.0;  // degrees per 100 counts
   bool invert_y = false;
   double deadzone_left = 0.15, deadzone_right = 0.15;
@@ -70,7 +70,9 @@ void load_settings() {
     // No settings yet: the defaults.
   }
   const auto c = t["controls"];
-  s.keyboard_player1 = c["player1_device"].value_or(std::string("keyboard_mouse")) == "keyboard_mouse";
+  // Default: controller 1 is player 1 (the keyboard and mouse are merged
+  // into player 1 either way, so they still work without a controller).
+  s.keyboard_player1 = c["player1_device"].value_or(std::string("controller1")) == "keyboard_mouse";
   s.sens_x = c["sensitivity_x"].value_or(8.0);
   s.sens_y = c["sensitivity_y"].value_or(8.0);
   s.invert_y = c["invert_y"].value_or(false);

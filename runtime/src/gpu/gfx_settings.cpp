@@ -1,0 +1,89 @@
+#include "gpu/gfx_settings.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+
+#include <toml++/toml.hpp>
+
+#include "log.h"
+
+namespace uc2rt::gpu {
+namespace {
+
+std::string home() { return std::getenv("HOME") ? std::getenv("HOME") : "."; }
+
+std::string config_path() {
+  const char *x = std::getenv("XDG_CONFIG_HOME");
+  return (x && *x ? std::string(x) : home() + "/.config") + "/uc2-native/settings.toml";
+}
+
+bool env_off(const char *name) {
+  const char *s = std::getenv(name);
+  return s && (*s == '0' || std::string(s) == "off" || std::string(s) == "false");
+}
+
+GfxSettings load() {
+  GfxSettings s;
+  toml::table t;
+  try {
+    t = toml::parse_file(config_path());
+  } catch (const std::exception &) {
+    // No settings yet: the defaults (the launcher's defaults).
+  }
+  const auto gr = t["graphics"];
+  s.internal_scale = float(gr["internal_scale"].value_or(2.0));
+  s.upscaler_name = gr["upscaler"].value_or(std::string("fsr1"));
+  s.sharpening = float(gr["sharpening"].value_or(30.0)) / 100.0f;
+  s.aa_name = gr["aa"].value_or(std::string("smaa"));
+  const std::string tf = gr["texture_filter"].value_or(std::string("default"));
+  s.anisotropy = float(gr["anisotropy"].value_or(16.0));
+  s.lod_bias = float(gr["lod_bias"].value_or(0.0));
+  s.shader_cache = gr["shader_cache"].value_or(true);
+
+  if (const char *e = std::getenv("UC2_RES_SCALE")) s.internal_scale = float(std::atof(e));
+  if (const char *e = std::getenv("UC2_UPSCALER")) s.upscaler_name = e;
+  if (const char *e = std::getenv("UC2_SHARPEN")) s.sharpening = float(std::atof(e)) / 100.0f;
+  if (const char *e = std::getenv("UC2_AA")) s.aa_name = e;
+  if (env_off("UC2_SHADER_CACHE")) s.shader_cache = false;
+
+  s.internal_scale = s.internal_scale <= 0.0f ? 0.0f : std::clamp(s.internal_scale, 1.0f, 8.0f);
+  s.sharpening = std::clamp(s.sharpening, 0.0f, 1.0f);
+  s.anisotropy = std::clamp(s.anisotropy, 1.0f, 16.0f);
+  s.lod_bias = std::clamp(s.lod_bias, -4.0f, 4.0f);
+  const std::string &u = s.upscaler_name;
+  s.upscaler = u == "nearest"   ? Upscaler::Nearest
+               : u == "integer" ? Upscaler::Integer
+               : u == "bilinear" ? Upscaler::Bilinear
+               : u == "bicubic" ? Upscaler::Bicubic
+               : u == "lanczos" ? Upscaler::Lanczos
+                                : Upscaler::Fsr1;  // fsr1, and nis (not available: FSR 1 instead)
+  // Post-process anti-aliasing: FXAA (SMAA and MSAA are not available yet:
+  // FXAA stands in for SMAA; MSAA falls back to off).
+  s.aa = (s.aa_name == "fxaa" || s.aa_name == "smaa") ? PostAA::Fxaa : PostAA::Off;
+  s.texture_filter = tf == "bilinear" ? TexFilter::Bilinear : tf == "trilinear" ? TexFilter::Trilinear : TexFilter::Default;
+  log("gpu: graphics: internal resolution %s, upscaler %s%s, sharpening %d%%, anti-aliasing %s%s, "
+      "anisotropy %gx, LOD bias %g, texture filter %s, shader cache %s",
+      s.internal_scale ? (std::to_string(int(s.internal_scale)) + "x").c_str() : "match window", u.c_str(),
+      u == "nis" ? " (not available: FSR 1)" : "", int(s.sharpening * 100.0f + 0.5f), s.aa_name.c_str(),
+      s.aa_name == "smaa" ? " (FXAA for now)" : s.aa_name.rfind("msaa", 0) == 0 ? " (not available: off)" : "",
+      double(s.anisotropy), double(s.lod_bias), tf.c_str(), s.shader_cache ? "on" : "off");
+  return s;
+}
+
+}  // namespace
+
+const GfxSettings &gfx_settings() {
+  static const GfxSettings s = load();
+  return s;
+}
+
+std::string cache_dir() {
+  const char *x = std::getenv("XDG_CACHE_HOME");
+  const std::string d = (x && *x ? std::string(x) : home() + "/.cache") + "/uc2-native";
+  std::error_code ec;
+  std::filesystem::create_directories(d, ec);
+  return d;
+}
+
+}  // namespace uc2rt::gpu

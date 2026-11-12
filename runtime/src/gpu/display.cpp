@@ -1,5 +1,8 @@
 #include "gpu/display.h"
 
+#include "gpu/gfx_settings.h"
+#include "gpu/scaler.h"
+
 #include "hw/apu.h"
 #include "input/input.h"
 
@@ -183,6 +186,7 @@ bool init_vulkan() {
   want.samplerAnisotropy = have.samplerAnisotropy;
   want.occlusionQueryPrecise = have.occlusionQueryPrecise;
   g_ctx.occlusion_precise = have.occlusionQueryPrecise;
+  g_ctx.anisotropy = have.samplerAnisotropy;
   g_ctx.depth_clamp = have.depthClamp;
   g_ctx.bc = have.textureCompressionBC;
   VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -363,7 +367,8 @@ void present_clear(uint32_t argb) {
 
 const VkContext *vulkan() { return g_headless ? nullptr : &g_ctx; }
 
-bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence done) {
+bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, uint32_t iw, uint32_t ih,
+             VkFence done) {
   g_frames.fetch_add(1, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lk(g_mu);
   auto submit_only = [&] {
@@ -398,15 +403,42 @@ bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence
     bh = wh;
     bw = uint32_t(wh * aspect);
   }
+  // The Graphics tab's scaling: integer scaling keeps whole multiples of the
+  // rendered size (pixel-perfect, with a border); nearest and bilinear are a
+  // blit; the other filters, anti-aliasing and sharpening run as compute
+  // passes into an image of the final size (gpu/scaler.cpp).
+  const gpu::GfxSettings &gs = gpu::gfx_settings();
+  VkFilter filter = VK_FILTER_LINEAR;
+  if (gs.upscaler == gpu::Upscaler::Integer) {
+    const uint32_t k = std::min(ww / std::max(w, 1u), wh / std::max(h, 1u));
+    if (k >= 1) {
+      bw = w * k;
+      bh = h * k;
+    }
+    filter = VK_FILTER_NEAREST;
+  } else if (gs.upscaler == gpu::Upscaler::Nearest) {
+    filter = VK_FILTER_NEAREST;
+  }
   const int32_t bx = int32_t((ww - bw) / 2), by = int32_t((wh - bh) / 2);
+  VkImage from = image;
+  VkImageLayout from_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  uint32_t fw = w, fh = h;
+  if (view && gs.upscaler != gpu::Upscaler::Integer && gpu::scaler::wanted(w, h, bw, bh)) {
+    if (VkImage out = gpu::scaler::process(g_ctx, cmd, image, view, w, h, iw, ih, bw, bh)) {
+      from = out;
+      from_layout = VK_IMAGE_LAYOUT_GENERAL;
+      fw = bw;
+      fh = bh;
+    }
+  }
   VkImageBlit blit{};
   blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  blit.srcOffsets[1] = {int32_t(w), int32_t(h), 1};
+  blit.srcOffsets[1] = {int32_t(fw), int32_t(fh), 1};
   blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   blit.dstOffsets[0] = {bx, by, 0};
   blit.dstOffsets[1] = {bx + int32_t(bw), by + int32_t(bh), 1};
-  vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                 &blit, VK_FILTER_LINEAR);
+  vkCmdBlitImage(cmd, from, from_layout, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                 fw == bw && fh == bh ? VK_FILTER_NEAREST : filter);
   barrier_on(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
              VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
   vkEndCommandBuffer(cmd);
@@ -432,6 +464,12 @@ bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence
 }
 
 uint64_t frames() { return g_frames.load(std::memory_order_relaxed); }
+
+void window_size(uint32_t *width, uint32_t *height) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  *width = g_vk.extent.width;
+  *height = g_vk.extent.height;
+}
 
 void game_size(uint32_t *width, uint32_t *height) {
   *width = g_game_w;

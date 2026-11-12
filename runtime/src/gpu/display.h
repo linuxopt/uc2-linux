@@ -42,6 +42,7 @@ struct VkContext {
   bool depth_clamp = false;
   bool bc = false;  // BC1-3 (DXT) textures
   bool occlusion_precise = false;  // occlusion queries count samples (not just any/none)
+  bool anisotropy = false;         // samplerAnisotropy
 };
 UC2RT_API const VkContext *vulkan();
 
@@ -50,7 +51,13 @@ UC2RT_API const VkContext *vulkan();
 // game's aspect. `cmd` is still recording; this appends the blit, ends and
 // submits it signalling `done`, and presents. False when nothing could be
 // shown (the commands are submitted all the same).
-UC2RT_API bool present(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h, VkFence done);
+// `view` (may be VK_NULL_HANDLE: blit only) samples `image`, whose full size
+// is `iw` x `ih` (the frame is its top-left `w` x `h`).
+UC2RT_API bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, uint32_t iw,
+                       uint32_t ih, VkFence done);
+
+// The window's drawable size in pixels (the swapchain's extent).
+UC2RT_API void window_size(uint32_t *width, uint32_t *height);
 
 // Frames shown so far.
 UC2RT_API uint64_t frames();

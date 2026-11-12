@@ -45,6 +45,11 @@ hint_args=()
 
 # 4. Compile the shards in parallel with the single-sourced flags.
 mapfile -t flags < "$out/gen/cflags.txt"
+# UC2_GAME_OPT=-O2 (or -O3): the game library's optimisation level instead of
+# the recompiler's default (-O1); slower to build, faster to run.
+if [[ -n "${UC2_GAME_OPT:-}" ]]; then
+  for i in "${!flags[@]}"; do [[ "${flags[$i]}" == -O* ]] && flags[$i]="$UC2_GAME_OPT"; done
+fi
 mkdir -p -- "$out/obj"
 export UC2_CC_FLAGS
 UC2_CC_FLAGS="$(printf '%s\n' "${flags[@]}" "-I$root/runtime/include")"

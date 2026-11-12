@@ -68,7 +68,7 @@ set(UC2RT_SOURCES
     src/kernel/mm.cpp src/kernel/rtl.cpp src/kernel/hal.cpp src/kernel/xc_crypto.cpp src/boot.cpp src/hw/mmio.cpp src/hw/apu.cpp src/hw/ac97.cpp src/hle/registry.cpp
   src/hle/movies.cpp src/hle/xapi.cpp src/hle/dsound.cpp src/hle/xinput.cpp src/input/input.cpp
     src/gpu/display.cpp src/gpu/pfifo.cpp src/gpu/kelvin.cpp src/gpu/vsh.cpp src/gpu/psh.cpp
-    src/gpu/texture.cpp src/gpu/vk_render.cpp)
+    src/gpu/texture.cpp src/gpu/vk_render.cpp src/gpu/gfx_settings.cpp src/gpu/scaler.cpp)
 set(UC2RT_SOURCES_ABS "")
 foreach(f ${UC2RT_SOURCES})
   list(APPEND UC2RT_SOURCES_ABS ${CMAKE_CURRENT_SOURCE_DIR}/${f})
@@ -87,6 +87,17 @@ FetchContent_Declare(tomlplusplus
     GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
     GIT_TAG v3.4.0)
 FetchContent_MakeAvailable(tomlplusplus)
+# AMD FidelityFX Super Resolution 1 (MIT): its GLSL headers are compiled by
+# the runtime into the upscaling and sharpening passes (gpu/scaler.cpp).
+FetchContent_Declare(fidelityfx_fsr
+    GIT_REPOSITORY https://github.com/GPUOpen-Effects/FidelityFX-FSR.git
+    GIT_TAG v1.0.2
+    SOURCE_SUBDIR no-cmake)
+FetchContent_MakeAvailable(fidelityfx_fsr)
+file(READ ${fidelityfx_fsr_SOURCE_DIR}/ffx-fsr/ffx_a.h UC2_FFX_A)
+file(READ ${fidelityfx_fsr_SOURCE_DIR}/ffx-fsr/ffx_fsr1.h UC2_FFX_FSR1)
+configure_file(src/gpu/ffx_embed.h.in ${CMAKE_CURRENT_BINARY_DIR}/gen/ffx_embed.h @ONLY)
+include_directories(${CMAKE_CURRENT_BINARY_DIR}/gen)  # the runtime and its tests
 add_library(uc2rt_deps INTERFACE)
 target_link_libraries(uc2rt_deps INTERFACE SDL3::SDL3 Vulkan::Vulkan PkgConfig::SHADERC tomlplusplus::tomlplusplus)
 target_link_libraries(uc2rt PRIVATE uc2fs_ffi_prod uc2rt_deps ${CMAKE_DL_LIBS})

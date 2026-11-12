@@ -4,12 +4,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <set>
 #include <unordered_map>
 #include <vector>
 
 #include "gpu/display.h"
+#include "gpu/gfx_settings.h"
 #include "gpu/psh.h"
 #include "gpu/render.h"
 #include "gpu/texture.h"
@@ -80,6 +83,12 @@ struct R {
   shaderc_compile_options_t options = nullptr;
   std::unordered_map<uint64_t, VkShaderModule> vs, fs;
   std::unordered_map<uint64_t, VkPipeline> pipelines;
+  // The shader cache (Graphics tab, "Save compiled shaders"): SPIR-V per
+  // vertex program / pixel shader key, the pipelines made (built again at
+  // start-up), and the driver's pipeline cache. Empty dir: off.
+  std::string cache;
+  VkPipelineCache vkcache = VK_NULL_HANDLE;
+  bool vkcache_dirty = false, preloading = false;
   std::unordered_map<uint32_t, VkSampler> samplers;
   std::unordered_map<uint32_t, Target> colors, depths;  // by surface offset
   std::unordered_map<uint64_t, Tex> textures;
@@ -94,7 +103,8 @@ struct R {
   uint32_t shown_offset = 0;
   float scale = 1.0f;
   bool failed = false;
-  uint64_t draws = 0, skipped = 0;
+  uint64_t draws = 0, skipped = 0, flushes = 0;
+  float max_aniso = 1.0f;
   // Visibility tests: an occlusion query around every draw made while the
   // pixel counter is on; the queries since the last CLEAR_REPORT_VALUE make
   // up the next report.
@@ -216,6 +226,9 @@ void transition(VkCommandBuffer cmd, Image &im, VkImageLayout to) {
 
 // ---- Setup ------------------------------------------------------------------
 
+void open_shader_cache(const VkPhysicalDeviceProperties &props);
+void preload_pipelines();
+
 bool init_once() {
   if (g.vk || g.failed) return g.vk != nullptr;
   g.vk = display::vulkan();
@@ -223,10 +236,19 @@ bool init_once() {
     g.failed = true;
     return false;
   }
-  if (const char *s = std::getenv("UC2_RES_SCALE")) g.scale = std::clamp(float(std::atof(s)), 1.0f, 8.0f);
   vkGetPhysicalDeviceMemoryProperties(g.vk->phys, &g.memprops);
   VkPhysicalDeviceProperties props;
   vkGetPhysicalDeviceProperties(g.vk->phys, &props);
+  {
+    const GfxSettings &gs = gfx_settings();
+    g.scale = gs.internal_scale;
+    if (g.scale == 0.0f) {  // match the window: the nearest whole multiple of 480 lines
+      uint32_t ww = 0, wh = 0;
+      display::window_size(&ww, &wh);
+      g.scale = std::clamp(std::round(float(wh) / 480.0f), 1.0f, 8.0f);
+    }
+    g.max_aniso = g.vk->anisotropy ? std::min(gs.anisotropy, props.limits.maxSamplerAnisotropy) : 1.0f;
+  }
   g.ubo_align = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
   VkFormatProperties fp;
   vkGetPhysicalDeviceFormatProperties(g.vk->phys, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
@@ -287,6 +309,8 @@ bool init_once() {
     qi.queryCount = R::QUERIES;
     if (vkCreateQueryPool(g.vk->device, &qi, nullptr, &g.queries) != VK_SUCCESS) g.queries = VK_NULL_HANDLE;
   }
+  open_shader_cache(props);
+  preload_pipelines();
   return true;
 }
 
@@ -354,6 +378,40 @@ void end_rendering() {
   if (!g.rendering) return;
   vkCmdEndRendering(g.cmd);
   g.rendering = false;
+}
+
+// The frame's vertex/uniform ring or texture staging is full: run what was
+// recorded so far, wait for it and start over with empty buffers, instead of
+// dropping the rest of the frame's draws. Rendering restarts at the next
+// bind_targets (attachments are loaded, so nothing drawn is lost).
+void flush_midframe() {
+  if (!g.recording) return;
+  end_rendering();
+  vkEndCommandBuffer(g.upload);
+  vkEndCommandBuffer(g.cmd);
+  VkCommandBuffer cbs[2] = {g.upload, g.cmd};
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 2;
+  si.pCommandBuffers = cbs;
+  vkQueueSubmit(g.vk->queue, 1, &si, g.fence);
+  vkWaitForFences(g.vk->device, 1, &g.fence, VK_TRUE, UINT64_MAX);
+  vkResetFences(g.vk->device, 1, &g.fence);
+  g.ring.used = g.staging.used = 0;
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkResetCommandBuffer(g.cmd, 0);
+  vkResetCommandBuffer(g.upload, 0);
+  vkBeginCommandBuffer(g.cmd, &bi);
+  vkBeginCommandBuffer(g.upload, &bi);
+  g.flushes++;
+}
+
+// alloc() from the ring or staging, flushing the frame once when full.
+uint8_t *frame_alloc(Buffer &b, VkDeviceSize n, VkDeviceSize align, VkDeviceSize *off) {
+  if (uint8_t *p = alloc(b, n, align, off)) return p;
+  if (n + align > b.size) return nullptr;  // never fits
+  flush_midframe();
+  return alloc(b, n, align, off);
 }
 
 Target *target(std::unordered_map<uint32_t, Target> &map, uint32_t offset, uint32_t gw, uint32_t gh, bool depth) {
@@ -440,20 +498,85 @@ bool bind_targets(const KelvinState &s, const Surface &sf) {
 
 // ---- Shaders and pipelines ---------------------------------------------------
 
-VkShaderModule compile(const std::string &src, shaderc_shader_kind kind, const char *name) {
+// ---- Shader cache --------------------------------------------------------------
+
+std::string cache_file(char kind, uint64_t key) {
+  char name[32];
+  std::snprintf(name, sizeof name, "/%c%016llx.spv", kind, (unsigned long long)key);
+  return g.cache + name;
+}
+
+bool read_file(const std::string &path, std::vector<char> *out) {
+  FILE *f = std::fopen(path.c_str(), "rb");
+  if (!f) return false;
+  std::fseek(f, 0, SEEK_END);
+  const long n = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  out->resize(n > 0 ? size_t(n) : 0);
+  const bool ok = n > 0 && std::fread(out->data(), 1, out->size(), f) == out->size();
+  std::fclose(f);
+  return ok;
+}
+
+// Written whole or not at all (a crash mid-write leaves no broken file).
+void write_file(const std::string &path, const void *data, size_t n, bool append = false) {
+  if (append) {
+    if (FILE *f = std::fopen(path.c_str(), "ab")) {
+      std::fwrite(data, 1, n, f);
+      std::fclose(f);
+    }
+    return;
+  }
+  const std::string tmp = path + ".tmp";
+  FILE *f = std::fopen(tmp.c_str(), "wb");
+  if (!f) return;
+  const bool ok = std::fwrite(data, 1, n, f) == n;
+  std::fclose(f);
+  if (ok) std::rename(tmp.c_str(), path.c_str());
+  else std::remove(tmp.c_str());
+}
+
+VkShaderModule module_from(const void *code, size_t n) {
+  VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  ci.codeSize = n;
+  ci.pCode = reinterpret_cast<const uint32_t *>(code);
+  VkShaderModule m = VK_NULL_HANDLE;
+  vkCreateShaderModule(g.vk->device, &ci, nullptr, &m);
+  return m;
+}
+
+// A saved shader (kind 'v' or 'p'), if the cache has it.
+VkShaderModule cached_module(char kind, uint64_t key) {
+  if (g.cache.empty()) return VK_NULL_HANDLE;
+  std::vector<char> code;
+  if (!read_file(cache_file(kind, key), &code) || code.size() % 4) return VK_NULL_HANDLE;
+  return module_from(code.data(), code.size());
+}
+
+VkShaderModule compile(const std::string &src, shaderc_shader_kind kind, const char *name, char cache_kind = 0,
+                       uint64_t key = 0) {
   shaderc_compilation_result_t r =
       shaderc_compile_into_spv(g.compiler, src.data(), src.size(), kind, name, "main", g.options);
   VkShaderModule m = VK_NULL_HANDLE;
   if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {
     log("gpu: %s shader does not compile: %s\n%s", name, shaderc_result_get_error_message(r), src.c_str());
   } else {
-    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    ci.codeSize = shaderc_result_get_length(r);
-    ci.pCode = reinterpret_cast<const uint32_t *>(shaderc_result_get_bytes(r));
-    vkCreateShaderModule(g.vk->device, &ci, nullptr, &m);
+    m = module_from(shaderc_result_get_bytes(r), shaderc_result_get_length(r));
+    if (m && cache_kind && !g.cache.empty())
+      write_file(cache_file(cache_kind, key), shaderc_result_get_bytes(r), shaderc_result_get_length(r));
   }
   shaderc_result_release(r);
   return m;
+}
+
+void save_pipeline_cache() {
+  if (!g.vkcache || !g.vkcache_dirty) return;
+  size_t n = 0;
+  if (vkGetPipelineCacheData(g.vk->device, g.vkcache, &n, nullptr) != VK_SUCCESS || !n) return;
+  std::vector<char> data(n);
+  if (vkGetPipelineCacheData(g.vk->device, g.vkcache, &n, data.data()) != VK_SUCCESS) return;
+  write_file(g.cache + "/pipelines.vkcache", data.data(), n);
+  g.vkcache_dirty = false;
 }
 
 VkBlendFactor blend_factor(uint32_t v) {
@@ -603,9 +726,71 @@ VkPipeline pipeline(const PipeKey &k, VkShaderModule vsm, VkShaderModule fsm) {
   ci.pDynamicState = &dy;
   ci.layout = g.layout;
   VkPipeline p = VK_NULL_HANDLE;
-  if (vkCreateGraphicsPipelines(g.vk->device, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+  if (vkCreateGraphicsPipelines(g.vk->device, g.vkcache, 1, &ci, nullptr, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
   g.pipelines[h] = p;
+  if (p && !g.cache.empty()) {
+    g.vkcache_dirty = true;
+    if (!g.preloading) write_file(g.cache + "/pipelines.list", &k, sizeof k, true);
+  }
   return p;
+}
+
+// The cache folder belongs to this runtime build and GPU: shaders made by an
+// older shader generator or for another driver are never loaded. Folders of
+// other builds are removed.
+void open_shader_cache(const VkPhysicalDeviceProperties &props) {
+  if (!gfx_settings().shader_cache) return;
+  char tag[256];
+  std::snprintf(tag, sizeof tag, "%s %s|%s|%u|%u|%d", __DATE__, __TIME__, props.deviceName, props.driverVersion,
+                props.vendorID, int(g.depth_format));
+  char dir[64];
+  std::snprintf(dir, sizeof dir, "shaders-%016llx", (unsigned long long)hash_bytes(tag, std::strlen(tag)));
+  const std::string root = cache_dir();
+  std::error_code ec;
+  for (const auto &e : std::filesystem::directory_iterator(root, ec)) {
+    const std::string n = e.path().filename().string();
+    if (n.rfind("shaders-", 0) == 0 && n != dir) std::filesystem::remove_all(e.path(), ec);
+  }
+  g.cache = root + "/" + dir;
+  std::filesystem::create_directories(g.cache, ec);
+  std::vector<char> data;
+  read_file(g.cache + "/pipelines.vkcache", &data);
+  VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  ci.initialDataSize = data.size();
+  ci.pInitialData = data.empty() ? nullptr : data.data();
+  if (vkCreatePipelineCache(g.vk->device, &ci, nullptr, &g.vkcache) != VK_SUCCESS) {
+    ci.initialDataSize = 0;  // the driver didn't take the saved data
+    ci.pInitialData = nullptr;
+    vkCreatePipelineCache(g.vk->device, &ci, nullptr, &g.vkcache);
+  }
+}
+
+// Every pipeline an earlier session made, built now (at start-up) instead of
+// the first time a draw needs it.
+void preload_pipelines() {
+  if (g.cache.empty()) return;
+  std::vector<char> list;
+  if (!read_file(g.cache + "/pipelines.list", &list)) return;
+  const auto t0 = std::chrono::steady_clock::now();
+  g.preloading = true;
+  size_t made = 0;
+  for (size_t off = 0; off + sizeof(PipeKey) <= list.size(); off += sizeof(PipeKey)) {
+    PipeKey k;
+    std::memcpy(&k, list.data() + off, sizeof k);
+    VkShaderModule &vsm = g.vs[k.vs], &fsm = g.fs[k.fs];
+    if (!vsm) vsm = cached_module('v', k.vs);
+    if (!fsm) fsm = cached_module('p', k.fs);
+    if (!vsm) g.vs.erase(k.vs);
+    if (!fsm) g.fs.erase(k.fs);
+    if (!g.vs.count(k.vs) || !g.fs.count(k.fs)) continue;
+    if (g.pipelines.count(hash_bytes(&k, sizeof k))) continue;
+    if (pipeline(k, g.vs[k.vs], g.fs[k.fs])) made++;
+  }
+  g.preloading = false;
+  save_pipeline_cache();
+  log("gpu: shader cache: %zu pipelines, %zu vertex and %zu pixel shaders ready in %.0f ms (%s)", made, g.vs.size(),
+      g.fs.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+      g.cache.c_str());
 }
 
 // ---- Textures ----------------------------------------------------------------
@@ -704,7 +889,7 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   }
   t.content = content;
   VkDeviceSize off;
-  uint8_t *dst = alloc(g.staging, data.size(), 16, &off);
+  uint8_t *dst = frame_alloc(g.staging, data.size(), 16, &off);
   if (!dst) {
     warn_once("texture staging buffer full this frame");
     return nullptr;
@@ -751,6 +936,19 @@ VkSampler sampler_for(const KelvinState &s, unsigned stage, uint32_t levels) {
   ci.addressModeW = wrap((addr >> 16) & 0xF);
   ci.maxLod = (min <= 2) ? 0.0f : float(levels);
   ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+  // The Graphics tab's texture options, for mipmapped textures the game
+  // filters (not nearest-neighbour ones, which are usually meant pixelated).
+  const GfxSettings &gs = gfx_settings();
+  const bool mipped = min > 2 && levels > 1, linear = ci.minFilter == VK_FILTER_LINEAR;
+  if (mipped && linear) {
+    if (gs.texture_filter == TexFilter::Trilinear) ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    if (gs.texture_filter == TexFilter::Bilinear) ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    ci.mipLodBias = gs.lod_bias;
+    if (g.max_aniso > 1.0f) {
+      ci.anisotropyEnable = VK_TRUE;
+      ci.maxAnisotropy = g.max_aniso;
+    }
+  }
   VkSampler smp = VK_NULL_HANDLE;
   vkCreateSampler(g.vk->device, &ci, nullptr, &smp);
   g.samplers[key] = smp;
@@ -883,7 +1081,10 @@ bool build_vertices(const KelvinState &s, VkPrimitiveTopology *topo, VkDeviceSiz
   std::vector<uint32_t> order;
   *topo = expand(s.primitive, uint32_t(src.size()), &order);
   if (order.empty()) return false;
-  float *out = reinterpret_cast<float *>(alloc(g.ring, VkDeviceSize(order.size()) * VERTEX_BYTES, 16, off));
+  // Room for this draw's uniforms too, so they never flush the vertices away.
+  const VkDeviceSize vbytes = VkDeviceSize(order.size()) * VERTEX_BYTES;
+  if (g.ring.used + vbytes + 64 * 1024 > g.ring.size) flush_midframe();
+  float *out = reinterpret_cast<float *>(alloc(g.ring, vbytes, 16, off));
   if (!out) {
     warn_once("vertex ring full this frame");
     return false;
@@ -1048,8 +1249,11 @@ void draw(const KelvinState &s) {
     if (it != g.vs.end()) {
       vsm = it->second;
     } else {
-      const std::string src = vsh::to_glsl(s.program, start, &vh);
-      vsm = src.empty() ? VK_NULL_HANDLE : compile(src, shaderc_vertex_shader, "vertex");
+      vsm = cached_module('v', quick);
+      if (!vsm) {
+        const std::string src = vsh::to_glsl(s.program, start, &vh);
+        vsm = src.empty() ? VK_NULL_HANDLE : compile(src, shaderc_vertex_shader, "vertex", 'v', quick);
+      }
       g.vs[quick] = vsm;
       if (std::getenv("UC2_GPU_DUMP_VSH")) log("gpu: vertex program at %u:\n%s", start, vsh::disassemble(s.program, start).c_str());
     }
@@ -1075,7 +1279,13 @@ void draw(const KelvinState &s) {
     skip("no surface");
     return;
   }
-  if (!build_vertices(s, &topo, &voff, &count)) {
+  const bool built = build_vertices(s, &topo, &voff, &count);
+  // A flush while building ended rendering: start it again.
+  if (built && !g.rendering && !bind_targets(s, sf)) {
+    skip("no surface");
+    return;
+  }
+  if (!built) {
     static int detail = 0;
     if (detail++ < 6) {
       std::string a;
@@ -1102,7 +1312,8 @@ void draw(const KelvinState &s) {
   if (fit != g.fs.end()) {
     fsm = fit->second;
   } else {
-    fsm = compile(psh::to_glsl(pk), shaderc_fragment_shader, "pixel");
+    fsm = cached_module('p', ph);
+    if (!fsm) fsm = compile(psh::to_glsl(pk), shaderc_fragment_shader, "pixel", 'p', ph);
     g.fs[ph] = fsm;
     // UC2_GPU_PSH_LOG: the texture modes and combiner setup of each new pixel shader.
     static const bool psh_log = std::getenv("UC2_GPU_PSH_LOG") != nullptr;
@@ -1300,6 +1511,7 @@ void clear(const KelvinState &s, uint32_t flags) {
 void flip(const KelvinState &s) {
   if (!init_once()) return;
   begin_frame();
+  if (g.frame % 600 == 300) save_pipeline_cache();  // new pipelines this session
   end_rendering();
   vkEndCommandBuffer(g.upload);
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -1325,7 +1537,8 @@ void flip(const KelvinState &s) {
     transition(g.cmd, shown->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const bool dump = dump_this_frame();
     if (dump) record_readback(shown->im, shown->used_w, shown->used_h);
-    display::present(g.cmd, shown->im.img, shown->used_w, shown->used_h, g.fence);
+    display::present(g.cmd, shown->im.img, shown->im.view, shown->used_w, shown->used_h, shown->im.w,
+                     shown->im.h, g.fence);
     if (dump) write_readback(shown->used_w, shown->used_h);
   } else {
     vkEndCommandBuffer(g.cmd);
@@ -1338,8 +1551,8 @@ void flip(const KelvinState &s) {
   g.color = g.depth = nullptr;
   g.frame++;
   if (g.frame % 600 == 1)
-    log("gpu: frame %llu: %llu draws (%llu skipped), %zu programs, %zu pixel shaders, %zu pipelines, %zu textures",
-        (unsigned long long)g.frame, (unsigned long long)g.draws, (unsigned long long)g.skipped, g.vs.size(),
+    log("gpu: frame %llu: %llu draws (%llu skipped, %llu mid-frame flushes), %zu programs, %zu pixel shaders, %zu pipelines, %zu textures",
+        (unsigned long long)g.frame, (unsigned long long)g.draws, (unsigned long long)g.skipped, (unsigned long long)g.flushes, g.vs.size(),
         g.fs.size(), g.pipelines.size(), g.textures.size());
   if (g.frame % 600 == 1 && g.reports_total)
     log("gpu: visibility tests: %llu, %llu resolved, %llu of them hidden (%s counts)",

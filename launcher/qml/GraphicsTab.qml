@@ -75,7 +75,7 @@ ScrollView {
             defaultValue: "fsr1"
             options: [
                 {text: qsTr("AMD FidelityFX Super Resolution 1"), value: "fsr1"},
-                {text: qsTr("NVIDIA Image Scaling"), value: "nis"},
+                {text: qsTr("NVIDIA Image Scaling (not available yet: uses FSR 1)"), value: "nis"},
                 {text: qsTr("Lanczos"), value: "lanczos"}, {text: qsTr("Bicubic"), value: "bicubic"},
                 {text: qsTr("Bilinear"), value: "bilinear"}, {text: qsTr("Nearest"), value: "nearest"},
                 {text: qsTr("Integer scaling (pixel-perfect)"), value: "integer"}
@@ -93,8 +93,11 @@ ScrollView {
             hint: qsTr("A higher internal resolution also smooths edges (supersampling).")
             defaultValue: "smaa"
             options: [
-                {text: qsTr("Off"), value: "off"}, {text: "FXAA", value: "fxaa"}, {text: "SMAA", value: "smaa"},
-                {text: "MSAA 2×", value: "msaa2"}, {text: "MSAA 4×", value: "msaa4"}, {text: "MSAA 8×", value: "msaa8"}
+                {text: qsTr("Off"), value: "off"}, {text: "FXAA", value: "fxaa"},
+                {text: qsTr("SMAA (not available yet: uses FXAA)"), value: "smaa"},
+                {text: qsTr("MSAA 2× (not available yet)"), value: "msaa2"},
+                {text: qsTr("MSAA 4× (not available yet)"), value: "msaa4"},
+                {text: qsTr("MSAA 8× (not available yet)"), value: "msaa8"}
             ]
             disabledValues: ["msaa2", "msaa4", "msaa8"].filter(v => Number(v.slice(4)) > root.maxMsaa)
         }
@@ -119,6 +122,14 @@ ScrollView {
             hint: qsTr("Negative values keep textures sharper at a distance.")
             from: -2; to: 2; stepSize: 0.25; defaultValue: 0; decimals: 2
         }
+        SectionTitle { text: qsTr("Smoothness") }
+        SettingSwitch {
+            section: "graphics"; key: "shader_cache"; label: qsTr("Save compiled shaders")
+            hint: qsTr("Keeps every shader the game has needed on disk and builds them all when the game starts, so effects don't stutter the first time they appear again. Stored in ~/.cache/uc2-native.")
+            defaultValue: true
+        }
+
+        SectionTitle { text: qsTr("Texture packs") }
         SettingSwitch {
             section: "graphics"; key: "texture_packs"; label: qsTr("Load HD texture packs")
             hint: qsTr("From ~/.local/share/uc2-native/override/textures/.")

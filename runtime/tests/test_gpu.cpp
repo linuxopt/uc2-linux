@@ -9,6 +9,7 @@
 
 #include "gpu/kelvin.h"
 #include "gpu/psh.h"
+#include "gpu/scaler.h"
 #include "gpu/texture.h"
 #include "gpu/vsh.h"
 
@@ -271,4 +272,16 @@ TEST_CASE("bump matrices, luminance and the eye vector reach the uniforms") {
   CHECK(u.bump_lum[2][1] == -0.5f);
   CHECK(u.eye[2] == 1.0f);
   CHECK(u.depth[0] == 1.0f);
+}
+
+TEST_CASE("every post-processing pass compiles, FSR 1 included") {
+  for (const char *pass : {"fxaa", "easu", "rcas", "lanczos", "bicubic", "bilinear"}) {
+    std::string err;
+    const bool ok = compiles(scaler::glsl(pass), shaderc_compute_shader, &err);
+    INFO(pass << ": " << err);
+    CHECK(ok);
+  }
+  // The FSR passes call AMD's functions, not stand-ins.
+  CHECK(scaler::glsl("easu").find("FsrEasuF(c, AU2(p), pc.c0, pc.c1, pc.c2, pc.c3)") != std::string::npos);
+  CHECK(scaler::glsl("rcas").find("FsrRcasF(r, g, b, AU2(p), pc.c0)") != std::string::npos);
 }

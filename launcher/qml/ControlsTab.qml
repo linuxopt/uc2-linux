@@ -45,11 +45,11 @@ ScrollView {
         SectionTitle { text: qsTr("Player 1") }
         SettingCombo {
             section: "controls"; key: "player1_device"; label: qsTr("Device")
-            hint: qsTr("Split-screen players 2-4 always use controllers.")
-            defaultValue: "keyboard_mouse"
+            hint: qsTr("With Controller 1, the keyboard and mouse also control player 1. Split-screen players 2-4 always use controllers.")
+            defaultValue: "controller1"
             options: [
-                {text: qsTr("Keyboard and mouse"), value: "keyboard_mouse"},
-                {text: qsTr("Controller 1"), value: "controller1"}
+                {text: qsTr("Controller 1"), value: "controller1"},
+                {text: qsTr("Keyboard and mouse"), value: "keyboard_mouse"}
             ]
         }
 
