@@ -12,7 +12,7 @@ namespace uc2rt::gpu::texture {
 namespace {
 
 enum Kind { K_BGRA8, K_XRGB8, K_R5G6B5, K_A1R5G5B5, K_X1R5G5B5, K_A4R4G4B4, K_Y8, K_AY8, K_A8, K_A8Y8,
-            K_ABGR8, K_RGBA8, K_BGRA_REV, K_I8, K_DXT1, K_DXT3, K_DXT5, K_NONE };
+            K_ABGR8, K_RGBA8, K_BGRA_REV, K_I8, K_DXT1, K_DXT3, K_DXT5, K_G8B8, K_R6G5B5, K_NONE };
 
 struct Fmt {
   Kind kind;
@@ -38,6 +38,9 @@ Fmt fmt_of(uint32_t f) {
     case 0x11: return {K_R5G6B5, 2, false};
     case 0x12: return {K_BGRA8, 4, false};
     case 0x13: return {K_Y8, 1, false};
+    case 0x17: return {K_G8B8, 2, false};  // D3DFMT_LIN_V8U8
+    case 0x27: return {K_R6G5B5, 2, true};  // D3DFMT_L6V5U5
+    case 0x28: return {K_G8B8, 2, true};    // D3DFMT_V8U8
     case 0x19: return {K_A8, 1, true};
     case 0x1A: return {K_A8Y8, 2, true};
     case 0x1B: return {K_AY8, 1, false};
@@ -90,6 +93,12 @@ void to_bgra(Kind k, const uint8_t *p, const uint8_t *palette, uint8_t *o) {
     case K_A8: o[0] = o[1] = o[2] = 255; o[3] = p[0]; break;
     case K_A8Y8: o[0] = o[1] = o[2] = p[1]; o[3] = p[0]; break;
     case K_I8: std::memcpy(o, palette + 4 * p[0], 4); break;
+    case K_G8B8: o[0] = p[0]; o[1] = p[1]; o[2] = 255; o[3] = 255; break;  // bump maps: U in blue, V in green
+    case K_R6G5B5: {  // bump maps: U, V (5 bits) and luminance (6 bits)
+      const uint32_t v = p[0] | (p[1] << 8);
+      o[0] = expand5(v & 31); o[1] = expand5((v >> 5) & 31); o[2] = expand6(v >> 10); o[3] = 255;
+      break;
+    }
     default: std::memset(o, 0, 4); break;
   }
 }
@@ -179,7 +188,16 @@ bool describe(const KelvinState &s, unsigned stage, Desc *d) {
     const uint32_t len = (pal >> 2) & 3;  // 256, 128, 64, 32 entries
     d->palette_len = 256u >> len;
   }
+  if (d->out == Out::BGRA8) d->sign = s.tex(stage, 0x14) >> 28;
   return true;
+}
+
+void bias_signed(uint32_t sign, std::vector<uint8_t> *bgra) {
+  uint8_t x[4] = {uint8_t(sign & 8 ? 0x80 : 0), uint8_t(sign & 4 ? 0x80 : 0), uint8_t(sign & 2 ? 0x80 : 0),
+                  uint8_t(sign & 1 ? 0x80 : 0)};  // B, G, R, A
+  if (!sign) return;
+  for (size_t i = 0; i + 4 <= bgra->size(); i += 4)
+    for (int c = 0; c < 4; c++) (*bgra)[i + c] ^= x[c];
 }
 
 namespace {
@@ -220,6 +238,7 @@ bool decode(const Desc &d, std::vector<uint8_t> *out, std::vector<size_t> *level
     for (uint32_t y = 0; y < d.height; y++)
       for (uint32_t x = 0; x < d.width; x++)
         to_bgra(f.kind, src + y * d.pitch + x * f.bpp, palette, out->data() + (size_t(y) * d.width + x) * 4);
+    bias_signed(d.sign, out);
     return true;
   }
   const uint32_t faces = d.cube ? 6 : 1;
@@ -249,6 +268,7 @@ bool decode(const Desc &d, std::vector<uint8_t> *out, std::vector<size_t> *level
       p += n;
     }
   }
+  if (f.bpp) bias_signed(d.sign, out);
   return true;
 }
 

@@ -22,7 +22,14 @@ struct Desc {
   bool linear = false, cube = false, swizzled = false;
   Out out = Out::BGRA8;
   uint32_t palette = 0, palette_len = 0;  // I8 textures
+  // Channels SET_TEXTURE_FILTER marks signed (bit 0 A, 1 R, 2 G, 3 B). They
+  // are uploaded biased (two's complement + 0x80) so filtering stays right
+  // across zero; the pixel shader takes the bias off.
+  uint32_t sign = 0;
 };
+
+// Signed channels: the bias the pixel shader removes (B8G8R8A8 only).
+void bias_signed(uint32_t sign, std::vector<uint8_t> *bgra);
 
 // The texture bound to `stage`; false when it is disabled or its format is
 // not supported (logged once per format).

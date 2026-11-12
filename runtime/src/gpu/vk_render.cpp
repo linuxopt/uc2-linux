@@ -619,8 +619,11 @@ VkFormat vk_format(texture::Out o) {
 }
 
 // The image for texture stage `stage`, uploading it when its memory changed.
-const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kind, uint32_t *w, uint32_t *h) {
+// `sign`: the signed channels uploaded biased (none for a rendered surface).
+const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kind, uint32_t *w, uint32_t *h,
+                         uint32_t *sign) {
   texture::Desc d;
+  *sign = 0;
   if (!texture::describe(s, stage, &d)) return nullptr;
   *w = d.width;
   *h = d.height;
@@ -660,6 +663,7 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
     warn_once("DXT textures need BC texture support on the GPU");
     return nullptr;
   }
+  *sign = d.sign;
   const uint64_t key = hash_bytes(&d, sizeof d);
   Tex &t = g.textures[key];
   if (t.checked_frame == g.frame && t.im.img) return &t.im;
@@ -1042,9 +1046,9 @@ void draw(const KelvinState &s) {
   // Textures (uploads go to their own command buffer, so this comes before
   // rendering is (re)started).
   psh::TexKind kinds[4] = {};
-  uint32_t tw[4] = {}, th[4] = {};
+  uint32_t tw[4] = {}, th[4] = {}, sign[4] = {};
   const Image *tex[4] = {};
-  for (unsigned i = 0; i < 4; i++) tex[i] = texture_for(s, i, &kinds[i], &tw[i], &th[i]);
+  for (unsigned i = 0; i < 4; i++) tex[i] = texture_for(s, i, &kinds[i], &tw[i], &th[i], &sign[i]);
   for (unsigned i = 0; i < 4; i++)
     if (!tex[i]) kinds[i] = psh::TexKind::None;
   if (!bind_targets(s, sf)) {
@@ -1070,7 +1074,8 @@ void draw(const KelvinState &s) {
     return;
   }
   // Pixel shader.
-  const psh::Key pk = psh::make_key(s, kinds);
+  psh::Key pk = psh::make_key(s, kinds);
+  for (unsigned i = 0; i < 4; i++) pk.sign[i] = uint8_t(tex[i] ? sign[i] : 0);
   const uint64_t ph = psh::hash(pk);
   VkShaderModule fsm;
   auto fit = g.fs.find(ph);
@@ -1082,9 +1087,11 @@ void draw(const KelvinState &s) {
     // UC2_GPU_PSH_LOG: the texture modes and combiner setup of each new pixel shader.
     static const bool psh_log = std::getenv("UC2_GPU_PSH_LOG") != nullptr;
     if (psh_log)
-      log("gpu: pixel shader %016llx: modes %u %u %u %u, other input 0x%08x, %u stages, final 0x%08x 0x%08x",
+      log("gpu: pixel shader %016llx: modes %u %u %u %u, signed %x %x %x %x, other input 0x%08x, %u stages, "
+          "final 0x%08x 0x%08x",
           (unsigned long long)ph, pk.stage_program & 0x1F, (pk.stage_program >> 5) & 0x1F,
-          (pk.stage_program >> 10) & 0x1F, (pk.stage_program >> 15) & 0x1F, pk.other_input, pk.control & 0xFF,
+          (pk.stage_program >> 10) & 0x1F, (pk.stage_program >> 15) & 0x1F, pk.sign[0], pk.sign[1], pk.sign[2],
+          pk.sign[3], pk.other_input, pk.control & 0xFF,
           pk.final0, pk.final1);
   }
   if (!fsm) {
@@ -1152,6 +1159,7 @@ void draw(const KelvinState &s) {
   vsu[192 * 4 + 2] = sf.zmax;
   vsu[192 * 4 + 3] = 0.0f;
   psh::fill_uniforms(s, kinds, tw, th, psu);
+  psu->depth[0] = sf.zmax;
   // Descriptors.
   VkDescriptorBufferInfo bufs[2] = {{g.ring.buf, vs_off, 193 * 16}, {g.ring.buf, ps_off, sizeof(psh::Uniforms)}};
   VkDescriptorImageInfo imgs[4];

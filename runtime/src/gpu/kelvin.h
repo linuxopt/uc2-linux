@@ -39,6 +39,10 @@ constexpr uint32_t BEGIN_END = 0x17fc, ARRAY_ELEMENT16 = 0x1800, ARRAY_ELEMENT32
 constexpr uint32_t CLEAR_REPORT_VALUE = 0x17c8, ZPASS_PIXEL_COUNT_ENABLE = 0x17cc, GET_REPORT = 0x17d0;
 constexpr uint32_t VERTEX_DATA2F = 0x1880, VERTEX_DATA4UB = 0x1940, VERTEX_DATA4F = 0x1a00;
 constexpr uint32_t TEXTURE = 0x1b00, TEXTURE_STRIDE = 0x40;
+// Per texture stage (offsets in its 0x40 block): the bump-env matrix
+// (m00, m01, m10, m11) and the luminance scale and offset.
+constexpr uint32_t TEX_BUMP_MAT = 0x28, TEX_BUMP_SCALE = 0x38, TEX_BUMP_OFFSET = 0x3c;
+constexpr uint32_t EYE_VECTOR = 0x181c;  // 3 floats: reflection with a constant eye
 constexpr uint32_t ZSTENCIL_CLEAR_VALUE = 0x1d8c, COLOR_CLEAR_VALUE = 0x1d90, CLEAR_SURFACE = 0x1d94,
                    CLEAR_RECT_H = 0x1d98, CLEAR_RECT_V = 0x1d9c;
 constexpr uint32_t SPECULAR_FOG_FACTOR = 0x1e20, COMBINER_COLOR_OCW = 0x1e40, COMBINER_CONTROL = 0x1e60,

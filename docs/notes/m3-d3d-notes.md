@@ -80,9 +80,33 @@ stage 3: bits 20–21), and the per-coordinate compares of
 `SET_SHADER_CLIP_PLANE_MODE`. Dependent read alpha/red (15) is implemented
 too.
 
-Still a plain 2D lookup: bump env (6, 7), BRDF (8), dot ZW (10) and the
-reflection modes (11–14, 18). The match uses none of them. HILO dot
-mappings are approximated as 2x−1.
+The modes the match doesn't use (the menus don't use them either) are
+implemented too, and checked by the GPU tests only:
+- **Bump env (6, 7).** An earlier texel's (du, dv), in blue and green, goes
+  through the stage's 2×2 matrix (`SET_TEXTURE_SET_BUMP_ENV_MAT`, texture
+  block +0x28) and offsets the lookup. Mode 7 also scales the result by the
+  texel's luminance (red) × scale + offset (+0x38, +0x3c).
+- **Dot ZW (10).** The previous stage's dot over this stage's dot replaces the
+  fragment depth, in depth-buffer units divided by the buffer's largest value.
+- **Reflection and dot STR (11–14, 18).** The three dots of stages 1–3 make a
+  normal:
+  - diffuse (11) looks it up in a cube map, and computes stage 3's dot early;
+  - specular (12) reflects the eye vector (the w of stages 1–3) about it;
+  - mode 18 reflects the constant `SET_EYE_VECTOR` (0x181c) instead;
+  - 13 and 14 use the dots as a 3D coordinate or a cube-map direction.
+
+Two cases are still approximate:
+- BRDF (8) is a plain 2D lookup.
+- HILO dot mappings are treated as 2x−1.
+
+**Signed channels.** `SET_TEXTURE_FILTER` bits 28–31 (A, R, G, B) mark
+channels as signed. Those are uploaded with 0x80 added, so filtering between
+negative and positive texels stays right, and the shader takes the bias off
+after each lookup. A rendered surface used as a texture isn't biased, so its
+flags are ignored. Bump maps that aren't marked signed are read as two's
+complement bytes. The bump formats V8U8 (0x28, linear 0x17) and L6V5U5 (0x27)
+decode with U in blue, V in green and luminance in red. No texture in the menus
+or the match is marked signed.
 
 `UC2_GPU_MARK_MODES=9,16,...` tints the draws that use those modes magenta,
 to find what a mode is used for.

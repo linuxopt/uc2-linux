@@ -3,7 +3,8 @@
 //
 // The shader reads D0, D1, T0-T3 and fog at locations 0-6, the combiner
 // constants from the uniform block at set 0 binding 1 (PshUniforms) and the
-// four textures at bindings 2-5.
+// four textures at bindings 2-5. Stages whose texture is marked signed
+// (Key::sign) take the upload bias off each such channel after the lookup.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -23,6 +24,7 @@ struct Key {
   uint32_t dot_mapping;      // SET_DOT_RGBMAPPING (dot-product stages)
   uint32_t clip_plane_mode;  // SET_SHADER_CLIP_PLANE_MODE (clip-plane stages)
   TexKind tex[4];
+  uint8_t sign[4];  // per stage: channels uploaded signed and biased (texture::Desc::sign)
   bool operator==(const Key &o) const;
 };
 Key make_key(const KelvinState &s, const TexKind tex[4]);
@@ -36,6 +38,10 @@ struct Uniforms {
   float fog_color[4];
   float alpha_ref[4];
   float fog_params[4];  // SET_FOG_PARAMS
+  float bump_mat[4][4];  // per stage: m00, m01, m10, m11
+  float bump_lum[4][4];  // per stage: luminance scale, offset
+  float eye[4];          // SET_EYE_VECTOR
+  float depth[4];        // x: the depth buffer's largest value (set by the renderer)
 };
 void fill_uniforms(const KelvinState &s, const TexKind tex[4], const uint32_t tex_w[4], const uint32_t tex_h[4],
                    Uniforms *u);

@@ -151,7 +151,12 @@ Key make_key(const KelvinState &s, const TexKind tex[4]) {
   k.fog_mode = s.r(FOG_ENABLE) ? s.r(FOG_MODE) : 0;
   k.dot_mapping = s.r(DOT_RGBMAPPING);
   k.clip_plane_mode = s.r(SHADER_CLIP_PLANE_MODE);
-  for (int i = 0; i < 4; i++) k.tex[i] = tex[i];
+  for (int i = 0; i < 4; i++) {
+    k.tex[i] = tex[i];
+    // SET_TEXTURE_FILTER bits 28-31; the renderer clears them for surfaces
+    // it rendered (those are not uploaded biased).
+    k.sign[i] = tex[i] == TexKind::None ? 0 : uint8_t(s.tex(i, 0x14) >> 28);
+  }
   return k;
 }
 
@@ -184,6 +189,18 @@ void fill_uniforms(const KelvinState &s, const TexKind tex[4], const uint32_t te
     std::memcpy(&u->fog_params[i], &v, 4);
   }
   u->alpha_ref[0] = float(s.r(ALPHA_REF) & 0xFF) / 255.0f;
+  auto f32 = [](uint32_t v) {
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+  };
+  for (unsigned i = 0; i < 4; i++) {
+    for (unsigned j = 0; j < 4; j++) u->bump_mat[i][j] = f32(s.tex(i, TEX_BUMP_MAT + 4 * j));
+    u->bump_lum[i][0] = f32(s.tex(i, TEX_BUMP_SCALE));
+    u->bump_lum[i][1] = f32(s.tex(i, TEX_BUMP_OFFSET));
+  }
+  for (unsigned j = 0; j < 3; j++) u->eye[j] = f32(s.r(EYE_VECTOR + 4 * j));
+  u->depth[0] = 1.0f;
 }
 
 std::string to_glsl(const Key &k) {
@@ -195,8 +212,12 @@ std::string to_glsl(const Key &k) {
       "layout(location = 6) in vec4 iFog;\n"
       "layout(set = 0, binding = 1, std140) uniform PS {\n"
       "  vec4 c0[8]; vec4 c1[8]; vec4 fc0; vec4 fc1; vec4 texSize[4]; vec4 fogColor; vec4 alphaRef;\n"
-      "  vec4 fogParams;\n"
-      "};\n";
+      "  vec4 fogParams; vec4 bumpMat[4]; vec4 bumpLum[4]; vec4 eyeVec; vec4 depthParams;\n"
+      "};\n"
+      // A signed channel: the upload bias (+0x80) off, to -1..1.
+      "float sgn8(float u) { return max((u * 255.0 - 128.0) / 127.0, -1.0); }\n"
+      // A two's complement byte stored unsigned, to -1..1.
+      "float s8(float u) { float v = floor(u * 255.0 + 0.5); return max((v < 128.0 ? v : v - 256.0) / 127.0, -1.0); }\n";
   for (int i = 0; i < 4; i++) {
     const char *type = k.tex[i] == TexKind::Cube ? "samplerCube" : k.tex[i] == TexKind::Tex3D ? "sampler3D" : "sampler2D";
     s += "layout(set = 0, binding = " + std::to_string(2 + i) + ") uniform " + type + " tex" + std::to_string(i) + ";\n";
@@ -225,36 +246,60 @@ std::string to_glsl(const Key &k) {
   // the coordinate. The earlier stage: 0 for stage 1, SET_OTHER_STAGE_INPUT
   // bit 16 for stage 2, bits 20-21 for stage 3.
   s += "  float dot0 = 0.0, dot1 = 0.0, dot2 = 0.0, dot3 = 0.0;\n";
+  auto src_of = [&](int i) {
+    return i == 2 ? int((k.other_input >> 16) & 1) : i == 3 ? int((k.other_input >> 20) & 3) : 0;
+  };
+  // Stage i's source texel as a signed vector for its dot product.
+  auto mapped = [&](int i) -> std::string {
+    const int src = src_of(i);
+    const std::string x = "T" + std::to_string(src);
+    if ((k.sign[src] & 0xE) == 0xE) return x + ".rgb";  // already signed
+    switch ((k.dot_mapping >> (4 * (i - 1))) & 0xF) {
+      case 0: return x + ".rgb";                                  // 0 to 1
+      case 1: return "((" + x + ".rgb * 255.0 - 128.0) / 127.0)";  // -1 to 1, D3D
+      case 2: return "(" + x + ".rgb * 2.0 - 1.0)";                // -1 to 1, GL
+      case 3: return "vec3(s8(" + x + ".r), s8(" + x + ".g), s8(" + x + ".b))";  // signed bytes
+      default: return "(" + x + ".rgb * 2.0 - 1.0)";              // HILO forms: approximated
+    }
+  };
+  auto dotv = [&](int i) {
+    const std::string n = std::to_string(i);
+    return "  dot" + n + " = dot(iT" + n + ".xyz, " + mapped(i) + ");\n";
+  };
+  // A lookup into stage i's texture, then its signed channels.
+  auto fetch = [&](int i, const std::string &coord) {
+    const std::string n = std::to_string(i), T = "T" + n;
+    std::string r = "  " + T + " = texture(tex" + n + ", " + coord + ");\n";
+    static const char ch[4] = {'a', 'r', 'g', 'b'};
+    for (int c = 0; c < 4; c++)
+      if ((k.sign[i] >> c) & 1) r += "  " + T + "." + ch[c] + " = sgn8(" + T + "." + ch[c] + ");\n";
+    return r;
+  };
   for (int i = 0; i < 4; i++) {
     const uint32_t mode = (k.stage_program >> (5 * i)) & 0x1F;
-    const std::string n = std::to_string(i), T = "T" + n, tc = "iT" + n, tx = "tex" + n;
-    const int src = i == 1 ? 0 : i == 2 ? int((k.other_input >> 16) & 1) : i == 3 ? int((k.other_input >> 20) & 3) : 0;
-    const std::string S = "T" + std::to_string(src);
+    const std::string n = std::to_string(i), T = "T" + n, tc = "iT" + n;
+    const std::string S = "T" + std::to_string(src_of(i));
     const bool has2d = k.tex[i] == TexKind::Tex2D || k.tex[i] == TexKind::Rect;
-    auto mapped = [&](const std::string &x) -> std::string {
-      switch ((k.dot_mapping >> (4 * (i - 1))) & 0xF) {
-        case 0: return x + ".rgb";                                     // 0 to 1
-        case 1: return "((" + x + ".rgb * 255.0 - 128.0) / 127.0)";     // -1 to 1, D3D
-        case 2: return "(" + x + ".rgb * 2.0 - 1.0)";                   // -1 to 1, GL
-        case 3:                                                         // signed bytes
-          return "(mix(" + x + ".rgb * 255.0, " + x + ".rgb * 255.0 - 256.0, step(127.5, " + x +
-                 ".rgb * 255.0)) / 127.0)";
-        default: return "(" + x + ".rgb * 2.0 - 1.0)";                 // HILO forms: approximated
-      }
+    const bool cube = k.tex[i] == TexKind::Cube, vol = k.tex[i] == TexKind::Tex3D;
+    const std::string plain = tc + ".xy / " + tc + ".w * texSize[" + n + "].xy";
+    // The normal from the three dot-product stages, and the reflection of
+    // the eye vector about it.
+    const std::string nrm = "vec3(dot1, dot2, dot3)";
+    auto reflect_lookup = [&](const std::string &eye) {
+      return "  { vec3 n = " + nrm + ", e = " + eye + ";\n" + "    vec3 r = 2.0 * n * dot(n, e) / max(dot(n, n), 1e-20) - e;\n" +
+             fetch(i, "r") + "  }\n";
     };
-    const std::string dotv = "dot" + n + " = dot(" + tc + ".xyz, " + mapped(S) + ");\n";
-    if (k.tex[i] == TexKind::None && mode != 4 && mode != 5 && mode != 17) continue;
     switch (mode) {
       case 0:  // none
         break;
       case 1:  // 2D projective
-        if (has2d) s += "  " + T + " = texture(" + tx + ", " + tc + ".xy / " + tc + ".w * texSize[" + n + "].xy);\n";
+        if (has2d) s += fetch(i, plain);
         break;
       case 2:  // 3D projective
-        if (k.tex[i] == TexKind::Tex3D) s += "  " + T + " = texture(" + tx + ", " + tc + ".xyz / " + tc + ".w);\n";
+        if (vol) s += fetch(i, tc + ".xyz / " + tc + ".w");
         break;
       case 3:  // cube map
-        if (k.tex[i] == TexKind::Cube) s += "  " + T + " = texture(" + tx + ", " + tc + ".xyz);\n";
+        if (cube) s += fetch(i, tc + ".xyz");
         break;
       case 4:  // pass-through
         s += "  " + T + " = clamp(" + tc + ", 0.0, 1.0);\n";
@@ -264,21 +309,66 @@ std::string to_glsl(const Key &k) {
           s += std::string("  if (") + tc + "." + "xyzw"[j] + ((k.clip_plane_mode >> (4 * i + j)) & 1 ? " >= " : " < ") +
                "0.0) discard;\n";
         break;
+      case 6:  // bump env: an earlier texel's (du, dv), through the stage's matrix, offsets the lookup
+      case 7: {  // the same, and its luminance scales the result
+        if (i == 0) break;
+        const bool signed_uv = (k.sign[src_of(i)] & 0xC) == 0xC;
+        s += "  { vec2 duv = " + (signed_uv ? S + ".bg" : "vec2(s8(" + S + ".b), s8(" + S + ".g))") + ";\n";
+        s += "    duv = mat2(bumpMat[" + n + "].xy, bumpMat[" + n + "].zw) * duv;\n";
+        if (has2d) s += fetch(i, "(" + tc + ".xy + duv) * texSize[" + n + "].xy");
+        if (mode == 7)
+          s += "    " + T + ".rgb *= clamp(" + S + ".r * bumpLum[" + n + "].x + bumpLum[" + n + "].y, 0.0, 1.0);\n";
+        s += "  }\n";
+        break;
+      }
       case 9:  // dot product into (s, t): the previous stage's dot and this one
-        s += "  " + dotv;
-        if (has2d) s += "  " + T + " = texture(" + tx + ", vec2(dot" + std::to_string(i - 1) + ", dot" + n + "));\n";
+        if (i == 0) break;
+        s += dotv(i);
+        if (has2d) s += fetch(i, "vec2(dot" + std::to_string(i - 1) + ", dot" + n + ")");
+        break;
+      case 10:  // dot product depth: the previous stage's dot over this one replaces the depth
+        if (i == 0) break;
+        s += dotv(i);
+        s += "  float zw" + n + " = dot" + n + " != 0.0 ? dot" + std::to_string(i - 1) + " / dot" + n + " : depthParams.x;\n";
+        s += "  gl_FragDepth = clamp(zw" + n + " / depthParams.x, 0.0, 1.0);\n";
+        break;
+      case 11:  // reflection, diffuse (stage 2): the normal itself into a cube map; needs stage 3's dot
+        if (i != 2) break;
+        s += dotv(2) + dotv(3);
+        if (cube) s += fetch(i, nrm);
+        break;
+      case 12:  // reflection, specular (stage 3): the eye vector from the stages' w
+        if (i != 3) break;
+        s += dotv(3);
+        if (cube) s += reflect_lookup("vec3(iT1.w, iT2.w, iT3.w)");
+        break;
+      case 13:  // the three dots as a 3D coordinate (stage 3)
+        if (i != 3) break;
+        s += dotv(3);
+        if (vol) s += fetch(i, nrm);
+        break;
+      case 14:  // the three dots as a cube-map direction (stage 3)
+        if (i != 3) break;
+        s += dotv(3);
+        if (cube) s += fetch(i, nrm);
         break;
       case 15:  // dependent read: alpha, red
-        if (has2d) s += "  " + T + " = texture(" + tx + ", " + S + ".ar);\n";
+        if (has2d) s += fetch(i, S + ".ar");
         break;
       case 16:  // dependent read: green, blue
-        if (has2d) s += "  " + T + " = texture(" + tx + ", " + S + ".gb);\n";
+        if (has2d) s += fetch(i, S + ".gb");
         break;
       case 17:  // dot product only: feeds a later stage, no texel
-        s += "  " + dotv;
+        if (i == 0) break;
+        s += dotv(i);
         break;
-      default:  // the other modes (bump env, BRDF, reflection): a plain 2D lookup for now
-        if (has2d) s += "  " + T + " = texture(" + tx + ", " + tc + ".xy / " + tc + ".w * texSize[" + n + "].xy);\n";
+      case 18:  // reflection, specular, with the constant eye vector (stage 3)
+        if (i != 3) break;
+        s += dotv(3);
+        if (cube) s += reflect_lookup("eyeVec.xyz");
+        break;
+      default:  // BRDF (8) and undefined modes: a plain 2D lookup
+        if (has2d) s += fetch(i, plain);
         break;
     }
   }
