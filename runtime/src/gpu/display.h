@@ -63,5 +63,7 @@ UC2RT_API void window_size(uint32_t *width, uint32_t *height);
 UC2RT_API uint64_t frames();
 // Frames not shown because no window image was free.
 UC2RT_API uint64_t dropped();
+// The window's monitor refresh rate in Hz (0: unknown or headless).
+UC2RT_API double refresh_hz();
 
 }  // namespace uc2rt::display

@@ -5,6 +5,7 @@
 
 #include <dlfcn.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -26,12 +27,9 @@ std::mutex g_hint_mu;
 std::string hints_path() { return config().data_dir + "/build/hints.txt"; }
 }  // namespace
 
-void set_func_table(const UC2FuncEntry *table, uint32_t count) {
-  g_table = table;
-  g_count = count;
-}
 
-const UC2FuncEntry *find_func(uint32_t addr) {
+namespace {
+const UC2FuncEntry *search(uint32_t addr) {
   uint32_t lo = 0, hi = g_count;
   while (lo < hi) {
     uint32_t mid = lo + (hi - lo) / 2;
@@ -39,6 +37,26 @@ const UC2FuncEntry *find_func(uint32_t addr) {
     else hi = mid;
   }
   return lo < g_count && g_table[lo].addr == addr ? &g_table[lo] : nullptr;
+}
+// Indirect calls repeat a few thousand targets: a direct-mapped cache of
+// (address << 32 | table index + 1), one atomic word per slot.
+constexpr uint32_t CACHE_SLOTS = 1u << 14;
+std::atomic<uint64_t> g_cache[CACHE_SLOTS];
+}  // namespace
+
+const UC2FuncEntry *find_func(uint32_t addr) {
+  std::atomic<uint64_t> &slot = g_cache[((addr >> 2) ^ (addr >> 16)) & (CACHE_SLOTS - 1)];
+  const uint64_t c = slot.load(std::memory_order_relaxed);
+  if (uint32_t(c >> 32) == addr && uint32_t(c)) return &g_table[uint32_t(c) - 1];
+  const UC2FuncEntry *e = search(addr);
+  if (e) slot.store(uint64_t(addr) << 32 | uint32_t(e - g_table + 1), std::memory_order_relaxed);
+  return e;
+}
+
+void set_func_table(const UC2FuncEntry *table, uint32_t count) {
+  g_table = table;
+  g_count = count;
+  for (auto &slot : g_cache) slot.store(0, std::memory_order_relaxed);
 }
 
 const UC2FuncEntry *find_func_containing(uint32_t addr) {

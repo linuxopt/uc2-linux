@@ -70,3 +70,30 @@ Flips are paced to `[display] fps_limit` (default 60) after the command lock
 is released (gpu/pfifo.cpp). The flipped frame's visibility counts are
 collected after that wait (`render::collect_reports`), while the GPU draws,
 not at the flip. Waiting there made the CPU and GPU take turns.
+
+## Stutter at a steady 60 fps
+
+Symptom: the frame rate read 60, but movement stuttered. The vblank log
+(`display: vblanks with 0/1/2/3+ flips`, every 10 s, hw/mmio.cpp) showed
+33–108 of 600 vblanks with no new frame and as many with two, single gaps of
+30–60 ms, and a frame dropped at the window about every 20 s.
+
+- **Two clocks.** Flips were paced by their own 60 Hz timer, the game's
+  vblank interrupt by another, and the monitor ran at 59.95 Hz. Flips landed
+  on either side of a vblank, and the window's FIFO queue filled up and lost a
+  frame. Now, with the 60 fps limit, a flip waits for the next vblank of the
+  game's own vblank clock (`hw::wait_vblank_after`), as the console's flip
+  does. That clock runs at the monitor's refresh rate when it is within
+  58–62 Hz (`display::refresh_hz`). Other limits keep the timer.
+- **CPU time in the renderer** (line-level profile with `-g`). It fell from
+  54% to 18% of the samples in a busy match, and the frames' spare time from
+  0–7 ms to 9–13 ms:
+  - Vertices were converted for every index that used them (about 6 times
+    each in a triangle list), 256 bytes each time. Each vertex is now
+    converted once and the draw uses a 32-bit index buffer. An indexed
+    draw whose indices span a compact range converts that range.
+  - The method counter was a `std::map` lookup for every NV2A method; it is
+    a flat array now.
+  - Indirect calls binary-searched the function table; a direct-mapped
+    cache of atomic words now sits in front of the search.
+  - The per-frame texture content hash runs four lanes at once.

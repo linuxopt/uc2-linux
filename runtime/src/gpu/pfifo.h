@@ -23,6 +23,9 @@ void poll();
 void pgraph_resumed();
 // FLIP_STALL was run: the kick-off waits for the frame's slot (pfifo.cpp).
 void note_flip();
+// FLIP_STALLs so far, and the longest gap between two since the last call (ms).
+UC2RT_API uint64_t flips();
+UC2RT_API double longest_flip_gap_ms();
 
 // One decoded method: subchannel, method offset, the data word.
 using MethodHandler = void (*)(uint32_t subch, uint32_t method, uint32_t data);

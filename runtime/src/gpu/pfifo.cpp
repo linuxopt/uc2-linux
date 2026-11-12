@@ -30,7 +30,7 @@ std::mutex &g_mu = *new std::mutex;
 MethodHandler g_handler = nullptr;
 std::atomic<uint64_t> g_methods{0};
 std::atomic<uint64_t> g_kicks{0};
-std::map<uint32_t, uint64_t> &g_seen = *new std::map<uint32_t, uint64_t>;  // (subch << 16 | method) -> count
+uint64_t g_seen[8][2048];  // [subchannel][method / 4] -> count
 uint32_t g_return = 0;   // subroutine return address (NV2A has one level)
 uint32_t g_sem_offset = 0;  // Kelvin SET_SEMAPHORE_OFFSET
 
@@ -49,8 +49,7 @@ uint32_t word(uint32_t dma) { return M32(mem::KERNEL_WINDOW + (dma & PHYS_MASK))
 
 void method(uint32_t subch, uint32_t m, uint32_t data) {
   g_methods.fetch_add(1, std::memory_order_relaxed);
-  const uint32_t key = (subch << 16) | m;
-  if (g_seen[key]++ == 0) log("gpu: method sub %u 0x%04x first seen (data 0x%08x)", subch, m, data);
+  if (g_seen[subch & 7][(m >> 2) & 0x7FF]++ == 0) log("gpu: method sub %u 0x%04x first seen (data 0x%08x)", subch, m, data);
   // Channel-level methods the front-end itself handles.
   if (m == 0x0050) M32(NV_USER_REF) = data;  // SET_REFERENCE: Direct3D's fence counter
   if (m == 0x1d6c) g_sem_offset = data;      // Kelvin SET_SEMAPHORE_OFFSET
@@ -74,8 +73,11 @@ void log_histogram() {
   std::lock_guard<std::mutex> lk(g_mu);
   std::string line;
   char buf[48];
-  for (const auto &[key, n] : g_seen) {
-    std::snprintf(buf, sizeof buf, " %u:%04x=%llu", key >> 16, key & 0xFFFF, (unsigned long long)n);
+  for (uint32_t sc = 0; sc < 8; sc++)
+  for (uint32_t mi = 0; mi < 2048; mi++) {
+    const uint64_t n = g_seen[sc][mi];
+    if (!n) continue;
+    std::snprintf(buf, sizeof buf, " %u:%04x=%llu", sc, mi << 2, (unsigned long long)n);
     line += buf;
     if (line.size() > 1500) {  // the logger truncates long lines
       log("gpu: method counts%s", line.c_str());
@@ -209,6 +211,24 @@ void pace_flip() {
   const int limit = gfx_settings().fps_limit;
   if (limit <= 0) return;
   using clock = std::chrono::steady_clock;
+  if (limit == 60) {
+    // The console's flip waits for the vertical blank: one flip per vblank,
+    // on the same clock as the game's vblank interrupt (hw/mmio.cpp). A
+    // frame that took longer has missed its vblank already and doesn't wait.
+    static uint64_t last = 0;
+    if (hw::vblanks() <= last) {
+      const auto t0 = clock::now();
+      blocking_region br;
+      hw::wait_vblank_after(last);
+      g_pace_ms += std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+    }
+    last = hw::vblanks();
+    if (++g_paced % 600 == 0) {
+      log("gpu: frame pacing: waited %.2f ms per frame for the vblank", g_pace_ms / 600.0);
+      g_pace_ms = 0.0;
+    }
+    return;
+  }
   static clock::time_point next = clock::now();
   const auto period = std::chrono::nanoseconds(1000000000ll / limit);
   const auto now = clock::now();
@@ -228,7 +248,23 @@ void pace_flip() {
 
 }  // namespace
 
-void note_flip() { g_flip_pending.store(true, std::memory_order_release); }
+namespace {
+std::atomic<uint64_t> g_flips{0};
+std::atomic<int64_t> g_last_flip_ns{0}, g_longest_gap_ns{0};
+}  // namespace
+
+void note_flip() {
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  const int64_t last = g_last_flip_ns.exchange(now, std::memory_order_relaxed);
+  if (last && now - last > g_longest_gap_ns.load(std::memory_order_relaxed))
+    g_longest_gap_ns.store(now - last, std::memory_order_relaxed);
+  g_flips.fetch_add(1, std::memory_order_relaxed);
+  g_flip_pending.store(true, std::memory_order_release);
+}
+
+uint64_t flips() { return g_flips.load(std::memory_order_relaxed); }
+double longest_flip_gap_ms() { return g_longest_gap_ns.exchange(0, std::memory_order_relaxed) / 1e6; }
 
 namespace {
 struct PaceAfter {

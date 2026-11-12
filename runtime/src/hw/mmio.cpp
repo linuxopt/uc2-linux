@@ -6,12 +6,17 @@
 #include <uc2rt/guest.h>
 
 #include "cpu/token.h"
+#include "gpu/display.h"
 #include "gpu/pfifo.h"
 #include "hle/xinput.h"
 #include "hw/ac97.h"
 #include "hw/apu.h"
 #include "kernel/objects.h"
 
+#include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <thread>
@@ -27,16 +32,48 @@ constexpr uint32_t NV_PMC_INTR_0 = 0xFD000100u, NV_PMC_INTR_EN_0 = 0xFD000140u;
 constexpr uint32_t NV_PCRTC_INTR_0 = 0xFD600100u, NV_PCRTC_INTR_EN_0 = 0xFD600140u;
 constexpr uint32_t GPU_VECTOR = 0x30 + 3;
 
+std::atomic<uint64_t> g_vblank_seq{0};
+std::mutex g_vblank_mu;
+std::condition_variable g_vblank_cv;
+
+// One refresh of the monitor when it runs at about 60 Hz (59.94, 59.95, ...),
+// so the game's frames line up with the ones the window shows.
+std::chrono::nanoseconds vblank_period() {
+  const double hz = display::refresh_hz();
+  return std::chrono::nanoseconds(int64_t(1e9 / ((hz >= 58.0 && hz <= 62.0) ? hz : 60.0)));
+}
+
 void start_vblank() {
   std::thread([] {
     auto next = std::chrono::steady_clock::now();
     uint64_t n = 0, ticks = 0;
     for (;;) {
-      next += std::chrono::microseconds(16667);
+      next += vblank_period();
       std::this_thread::sleep_until(next);
+      if (std::chrono::steady_clock::now() > next + std::chrono::milliseconds(100))
+        next = std::chrono::steady_clock::now();  // the process was stopped: don't race to catch up
+      {
+        std::lock_guard<std::mutex> lk(g_vblank_mu);
+        g_vblank_seq.fetch_add(1, std::memory_order_release);
+      }
+      g_vblank_cv.notify_all();
       if (++ticks % 300 == 0)
         log("stats: %llu vblanks, %llu GPU kick-offs, %llu methods", (unsigned long long)n,
             (unsigned long long)gpu::kickoffs(), (unsigned long long)gpu::methods_seen());
+      {  // how flips line up with vblanks: 1 per tick is smooth at 60 fps
+        static uint64_t last_flips = 0, last_dropped = 0, hist[4] = {};
+        const uint64_t f = gpu::flips();
+        hist[std::min<uint64_t>(f - last_flips, 3)]++;
+        last_flips = f;
+        if (ticks % 600 == 0) {
+          const uint64_t d = display::dropped();
+          log("display: vblanks with 0/1/2/3+ flips: %llu/%llu/%llu/%llu, %llu frames dropped, longest gap %.1f ms",
+              (unsigned long long)hist[0], (unsigned long long)hist[1], (unsigned long long)hist[2],
+              (unsigned long long)hist[3], (unsigned long long)(d - last_dropped), gpu::longest_flip_gap_ms());
+          last_dropped = d;
+          hist[0] = hist[1] = hist[2] = hist[3] = 0;
+        }
+      }
       if (ticks % 300 == 0) token::log_shares();
       if (ticks % 300 == 0 && std::getenv("UC2_GPU_HIST")) gpu::log_histogram();
       if (ticks % 300 == 0) apu::log_writes();
@@ -53,6 +90,13 @@ void start_vblank() {
 }
 
 }  // namespace
+
+uint64_t vblanks() { return g_vblank_seq.load(std::memory_order_acquire); }
+
+void wait_vblank_after(uint64_t seq) {
+  std::unique_lock<std::mutex> lk(g_vblank_mu);
+  g_vblank_cv.wait_for(lk, std::chrono::milliseconds(50), [&] { return g_vblank_seq.load() > seq; });
+}
 
 void init() {
   struct Reg { uint32_t va, value; const char *why; };

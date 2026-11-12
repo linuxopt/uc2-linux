@@ -270,7 +270,8 @@ bool init_once() {
   vkAllocateCommandBuffers(g.vk->device, &cai, &g.upload);
   VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
   vkCreateFence(g.vk->device, &fci, nullptr, &g.fence);
-  if (!make_buffer(&g.ring, RING_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
+  if (!make_buffer(&g.ring, RING_BYTES,
+                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
       !make_buffer(&g.staging, STAGING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
     log("gpu: cannot allocate the renderer's buffers; not rendering");
     g.failed = true;
@@ -799,17 +800,23 @@ void preload_pipelines() {
 
 // ---- Textures ----------------------------------------------------------------
 
+// Content check for textures, every frame they are used: four independent
+// lanes so the multiplies overlap.
 uint64_t hash_memory(const uint8_t *p, size_t n) {
-  uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+  constexpr uint64_t K = 0xFF51AFD7ED558CCDull;
+  uint64_t h[4] = {0x9E3779B97F4A7C15ull ^ n, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull};
   size_t i = 0;
-  for (; i + 8 <= n; i += 8) {
-    uint64_t v;
-    std::memcpy(&v, p + i, 8);
-    h = (h ^ v) * 0xFF51AFD7ED558CCDull;
-    h ^= h >> 32;
+  for (; i + 32 <= n; i += 32) {
+    uint64_t v[4];
+    std::memcpy(v, p + i, 32);
+    for (int l = 0; l < 4; l++) {
+      h[l] = (h[l] ^ v[l]) * K;
+      h[l] ^= h[l] >> 32;
+    }
   }
-  for (; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
-  return h;
+  uint64_t r = h[0] ^ (h[1] * 3) ^ (h[2] * 5) ^ (h[3] * 7);
+  for (; i < n; i++) r = (r ^ p[i]) * 0x100000001B3ull;
+  return r;
 }
 
 VkFormat vk_format(texture::Out o) {
@@ -1056,8 +1063,12 @@ VkPrimitiveTopology expand(uint32_t prim, uint32_t n, std::vector<uint32_t> *ord
   return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 }
 
-// Writes the draw's vertices (expanded to a list) into the ring.
-bool build_vertices(const KelvinState &s, VkPrimitiveTopology *topo, VkDeviceSize *off, uint32_t *count) {
+// Writes the draw's vertices into the ring, each converted once, and the
+// order that expands the primitive into a list as 32-bit indices after them.
+// Indexed draws whose indices span a compact range convert that range;
+// otherwise each source position gets its own vertex.
+bool build_vertices(const KelvinState &s, VkPrimitiveTopology *topo, VkDeviceSize *off, VkDeviceSize *ioff,
+                    uint32_t *count) {
   Attr attrs[16];
   bool enabled[16];
   uint32_t inline_stride = 0;
@@ -1071,32 +1082,54 @@ bool build_vertices(const KelvinState &s, VkPrimitiveTopology *topo, VkDeviceSiz
     }
   }
   // The source vertices, in order.
-  std::vector<uint32_t> src;
+  static thread_local std::vector<uint32_t> src, order;
+  src.clear();
+  bool consecutive = true;  // src[j] == src[0] + j
   if (!s.inline_data.empty()) {
     if (!inline_stride) return false;
     const uint32_t n = uint32_t(s.inline_data.size() * 4 / inline_stride);
-    for (uint32_t i = 0; i < n; i++) src.push_back(i);
+    src.resize(n);
+    for (uint32_t i = 0; i < n; i++) src[i] = i;
   } else if (!s.indices.empty()) {
-    src = s.indices;
+    src.assign(s.indices.begin(), s.indices.end());
+    consecutive = false;
   } else {
-    for (auto [first, n] : s.ranges)
+    for (auto [first, n] : s.ranges) {
+      if (!src.empty() && first != src.back() + 1) consecutive = false;
       for (uint32_t i = 0; i < n; i++) src.push_back(first + i);
+    }
   }
-  std::vector<uint32_t> order;
   *topo = expand(s.primitive, uint32_t(src.size()), &order);
   if (order.empty()) return false;
+  // Which vertices to convert: [base, base + nv) of the source numbering, or
+  // (by_position) one per entry of src.
+  uint32_t base = 0, nv = uint32_t(src.size());
+  bool by_position = true;
+  if (consecutive) {
+    base = src[0];
+  } else {
+    const auto [lo, hi] = std::minmax_element(src.begin(), src.end());
+    const uint64_t span = uint64_t(*hi) - *lo + 1;
+    if (span <= std::max<uint64_t>(64, 2 * src.size())) {
+      base = *lo;
+      nv = uint32_t(span);
+      by_position = false;
+    }
+  }
+  if (consecutive) by_position = false;
   // Room for this draw's uniforms too, so they never flush the vertices away.
-  const VkDeviceSize vbytes = VkDeviceSize(order.size()) * VERTEX_BYTES;
-  if (g.ring.used + vbytes + 64 * 1024 > g.ring.size) flush_midframe();
+  const VkDeviceSize vbytes = VkDeviceSize(nv) * VERTEX_BYTES, ibytes = VkDeviceSize(order.size()) * 4;
+  if (g.ring.used + vbytes + ibytes + 64 * 1024 > g.ring.size) flush_midframe();
   float *out = reinterpret_cast<float *>(alloc(g.ring, vbytes, 16, off));
-  if (!out) {
+  uint32_t *idx = out ? reinterpret_cast<uint32_t *>(alloc(g.ring, ibytes, 4, ioff)) : nullptr;
+  if (!out || !idx) {
     warn_once("vertex ring full this frame");
     return false;
   }
   const uint8_t *inl = s.inline_data.empty() ? nullptr : reinterpret_cast<const uint8_t *>(s.inline_data.data());
   const size_t inl_bytes = s.inline_data.size() * 4;
-  for (uint32_t k = 0; k < order.size(); k++) {
-    const uint32_t v = src[order[k]];
+  for (uint32_t k = 0; k < nv; k++) {
+    const uint32_t v = by_position ? src[k] : base + k;
     float *o = out + size_t(k) * 64;
     for (uint32_t i = 0; i < 16; i++) {
       if (!enabled[i]) {
@@ -1116,6 +1149,11 @@ bool build_vertices(const KelvinState &s, VkPrimitiveTopology *topo, VkDeviceSiz
       }
       fetch(a, p, o + 4 * i);
     }
+  }
+  if (by_position) {
+    std::memcpy(idx, order.data(), ibytes);
+  } else {
+    for (size_t k = 0; k < order.size(); k++) idx[k] = src[order[k]] - base;
   }
   *count = uint32_t(order.size());
   return true;
@@ -1351,7 +1389,7 @@ void draw(const KelvinState &s) {
     return;
   }
   VkPrimitiveTopology topo;
-  VkDeviceSize voff;
+  VkDeviceSize voff = 0, ioff = 0;
   uint32_t count = 0;
   // Textures (uploads go to their own command buffer, so this comes before
   // rendering is (re)started).
@@ -1366,7 +1404,7 @@ void draw(const KelvinState &s) {
     skip("no surface");
     return;
   }
-  const bool built = build_vertices(s, &topo, &voff, &count);
+  const bool built = build_vertices(s, &topo, &voff, &ioff, &count);
   // A flush while building ended rendering: start it again.
   if (built && !g.rendering && !bind_targets(s, sf)) {
     skip("no surface");
@@ -1527,6 +1565,7 @@ void draw(const KelvinState &s) {
     vkCmdSetDepthBias(g.cmd, units, 0.0f, slope);
   }
   vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.ring.buf, &voff);
+  vkCmdBindIndexBuffer(g.cmd, g.ring.buf, ioff, VK_INDEX_TYPE_UINT32);
   const bool counted = g.zpass && g.queries && g.queries_used < R::QUERIES;
   const uint32_t q = g.queries_used;
   if (counted) {
@@ -1534,7 +1573,7 @@ void draw(const KelvinState &s) {
     g.queries_used++;
     g.counting.push_back(q);
   }
-  vkCmdDraw(g.cmd, count, 1, 0, 0);
+  vkCmdDrawIndexed(g.cmd, count, 1, 0, 0, 0);
   if (counted) vkCmdEndQuery(g.cmd, g.queries, q);
 }
 

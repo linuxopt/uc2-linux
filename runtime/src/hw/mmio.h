@@ -17,6 +17,12 @@ UC2RT_API void init();
 // thread spins) and from kernel calls, holding the CPU token.
 UC2RT_API void tick();
 
+// Vertical blanks so far (counted whether or not the interrupt is enabled),
+// and a wait until the count passes `seq`. The period follows the monitor's
+// refresh rate when that is close to 60 Hz, else 60 Hz.
+UC2RT_API uint64_t vblanks();
+void wait_vblank_after(uint64_t seq);
+
 // The audio DSP's command mailbox: a dword in RAM where DirectSound posts a
 // command and waits for the DSP firmware to clear it. Without the DSP, the
 // tick acknowledges every command (clears the dword). Idempotent.

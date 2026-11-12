@@ -50,7 +50,14 @@ Vk g_vk;
 bool g_headless = true;
 std::atomic<bool> g_resized{false};
 std::atomic<uint64_t> g_frames{0};
-std::atomic<uint64_t> g_dropped{0};  // frames not shown: no swapchain image free
+std::atomic<uint64_t> g_dropped{0};
+std::atomic<double> g_refresh_hz{0.0};
+
+void read_refresh() {
+  const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_window));
+  const double hz = m ? double(m->refresh_rate) : 0.0;
+  if (hz != g_refresh_hz.exchange(hz)) log("display: monitor refresh %.3f Hz", hz);
+}  // frames not shown: no swapchain image free
 uint32_t g_game_w = 640, g_game_h = 480;
 VkContext g_ctx;
 
@@ -272,6 +279,7 @@ bool init(const std::string &title, uint32_t width, uint32_t height) {
     return false;
   }
   g_headless = false;
+  read_refresh();
   input::init();
   hw::apu::open_output();
   return true;
@@ -301,6 +309,7 @@ void run_events(bool (*done)()) {
         ::_exit(0);
       }
       if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) g_resized = true;
+      if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) read_refresh();
     }
     input::refresh();
   }
@@ -477,6 +486,7 @@ bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, u
 uint64_t frames() { return g_frames.load(std::memory_order_relaxed); }
 
 uint64_t dropped() { return g_dropped.load(std::memory_order_relaxed); }
+double refresh_hz() { return g_refresh_hz.load(std::memory_order_relaxed); }
 
 void window_size(uint32_t *width, uint32_t *height) {
   std::lock_guard<std::mutex> lk(g_mu);
