@@ -15,6 +15,7 @@
 #include "cpu/token.h"
 #include "gpu/gfx_settings.h"
 #include "gpu/kelvin.h"
+#include "gpu/render.h"
 #include "hw/mmio.h"
 #include "mem/guest_memory.h"
 
@@ -194,8 +195,17 @@ void poll() {
 namespace {
 std::atomic<bool> g_flip_pending{false};
 
+double g_pace_ms = 0.0;
+uint64_t g_paced = 0;
+
 void pace_flip() {
   if (!g_flip_pending.exchange(false, std::memory_order_acq_rel)) return;
+  struct Collect {  // after the wait: the GPU has had the frame slot to finish
+    ~Collect() {
+      std::lock_guard<std::mutex> lk(g_mu);
+      render::collect_reports();
+    }
+  } collect;
   const int limit = gfx_settings().fps_limit;
   if (limit <= 0) return;
   using clock = std::chrono::steady_clock;
@@ -206,8 +216,14 @@ void pace_flip() {
   if (next > now) {
     blocking_region br;
     std::this_thread::sleep_until(next);
+    g_pace_ms += std::chrono::duration<double, std::milli>(next - now).count();
   }
+  g_paced++;
   next = std::max(next, now) + period;
+  if (g_paced % 600 == 0) {
+    log("gpu: frame pacing: slept %.2f ms per frame for the %d fps limit", g_pace_ms / 600.0, limit);
+    g_pace_ms = 0.0;
+  }
 }
 
 }  // namespace

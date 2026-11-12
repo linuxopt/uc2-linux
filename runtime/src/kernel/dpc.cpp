@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <cstdio>
+#include <string>
 // DPCs and timers (see objects.h).
 //
 // - The DPC queue is a host FIFO of KDPC addresses (KDPC.Inserted in guest
@@ -162,6 +165,20 @@ void dpc_main(GuestThread &t) {
         arg2 = M32(dpc + kdpc::SystemArgument2);
       }
       M32(t.kpcr + kpcr::DpcRoutineActive) = 1;
+      // UC2_DPC_LOG=1: the DPC routines run, with counts, every 10 s.
+      static const bool dpc_log = std::getenv("UC2_DPC_LOG") != nullptr;
+      if (dpc_log) {
+        static std::map<uint32_t, uint64_t> &n = *new std::map<uint32_t, uint64_t>;
+        static uint64_t last = clock::mono_ns();
+        n[routine]++;
+        if (clock::mono_ns() - last > 10'000'000'000ull) {
+          std::string line;
+          for (auto &[r, k] : n) line += " " + std::to_string(k) + "x" + [&] { char b[16]; std::snprintf(b, sizeof b, "%08x", r); return std::string(b); }();
+          log("dpc: routines run in 10 s:%s", line.c_str());
+          n.clear();
+          last = clock::mono_ns();
+        }
+      }
       call_guest(t.ctx, routine, {dpc, context, arg1, arg2});
       M32(t.kpcr + kpcr::DpcRoutineActive) = 0;
     }

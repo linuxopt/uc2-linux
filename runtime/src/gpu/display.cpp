@@ -50,6 +50,7 @@ Vk g_vk;
 bool g_headless = true;
 std::atomic<bool> g_resized{false};
 std::atomic<uint64_t> g_frames{0};
+std::atomic<uint64_t> g_dropped{0};  // frames not shown: no swapchain image free
 uint32_t g_game_w = 640, g_game_h = 480;
 VkContext g_ctx;
 
@@ -391,7 +392,10 @@ bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, u
     if (!create_swapchain()) return submit_only();
   }
   uint32_t idx = 0;
-  if (!acquire(&idx)) return submit_only();
+  if (!acquire(&idx)) {
+    g_dropped.fetch_add(1, std::memory_order_relaxed);
+    return submit_only();
+  }
   VkResult r;
   VkImage dst = g_vk.images[idx];
   barrier_on(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -471,6 +475,8 @@ bool present(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, u
 }
 
 uint64_t frames() { return g_frames.load(std::memory_order_relaxed); }
+
+uint64_t dropped() { return g_dropped.load(std::memory_order_relaxed); }
 
 void window_size(uint32_t *width, uint32_t *height) {
   std::lock_guard<std::mutex> lk(g_mu);

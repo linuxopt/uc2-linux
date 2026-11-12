@@ -61,5 +61,7 @@ UC2RT_API void window_size(uint32_t *width, uint32_t *height);
 
 // Frames shown so far.
 UC2RT_API uint64_t frames();
+// Frames not shown because no window image was free.
+UC2RT_API uint64_t dropped();
 
 }  // namespace uc2rt::display

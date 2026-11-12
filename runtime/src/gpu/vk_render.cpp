@@ -120,6 +120,9 @@ struct R {
   std::vector<PendingReport> reports;  // this frame's, resolved after its fence
   std::unordered_map<uint32_t, uint32_t> last_count;  // by report address
   uint64_t reports_total = 0, reports_hidden = 0, reports_resolved = 0;
+  bool reports_due = false;          // a flipped frame's reports wait for collect_reports
+  double collect_wait_ms = 0.0;      // time waiting for the GPU there, since the last stats line
+  uint64_t collects = 0;
 };
 
 R &g = *new R;
@@ -358,6 +361,7 @@ void begin_frame() {
   vkBeginCommandBuffer(g.cmd, &bi);
   vkBeginCommandBuffer(g.upload, &bi);
   resolve_reports();
+  g.reports_due = false;
   if (g.queries) vkCmdResetQueryPool(g.upload, g.queries, 0, R::QUERIES);
   if (g.dummy2d.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
     for (Image *im : {&g.dummy2d, &g.dummycube, &g.dummy3d}) {
@@ -1538,6 +1542,19 @@ void zpass(bool on) { g.zpass = on; }
 
 void clear_report() { g.counting.clear(); }
 
+void collect_reports() {
+  // Only while the flipped frame is the one in flight: once the next frame
+  // has begun (same kick-off), begin_frame has resolved them and the fence
+  // belongs to a frame not yet submitted.
+  if (!g.vk || !g.reports_due || g.recording) return;
+  g.reports_due = false;
+  const auto t0 = std::chrono::steady_clock::now();
+  vkWaitForFences(g.vk->device, 1, &g.fence, VK_TRUE, UINT64_MAX);
+  g.collect_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  g.collects++;
+  resolve_reports();
+}
+
 bool report(uint32_t va) {
   // UC2_GPU_NO_VISIBILITY: every visibility test passes (diagnostics).
   static const bool off = std::getenv("UC2_GPU_NO_VISIBILITY") != nullptr;
@@ -1611,9 +1628,10 @@ void flip(const KelvinState &s) {
     static int left = 40;
     if (left > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= std::atof(fl)) {
       left--;
-      log("gpu: flip %llu: last drawn 0x%08x, bound 0x%08x, CRTC start 0x%08x, vblanks %llu, draws %llu",
+      log("gpu: flip %llu: last drawn 0x%08x, bound 0x%08x, CRTC start 0x%08x, shown %llu, dropped %llu, draws %llu",
           (unsigned long long)g.frame, g.color ? g.color->offset : 0, s.r(SURFACE_COLOR_OFFSET),
-          M32(0xFD600800u), (unsigned long long)display::frames(), (unsigned long long)g.draws);
+          M32(0xFD600800u), (unsigned long long)display::frames(), (unsigned long long)display::dropped(),
+          (unsigned long long)g.draws);
     }
   }
   if (std::getenv("UC2_GPU_FLIPLOG") && g.frame < 2000 && g.frame % 100 == 0) {
@@ -1647,12 +1665,10 @@ void flip(const KelvinState &s) {
     s2.pCommandBuffers = &g.cmd;
     vkQueueSubmit(g.vk->queue, 1, &s2, g.fence);
   }
-  // The frame's visibility tests get their pixel counts now, before the game
-  // starts its next frame (which is when it reads them).
-  if (!g.reports.empty()) {
-    vkWaitForFences(g.vk->device, 1, &g.fence, VK_TRUE, UINT64_MAX);
-    resolve_reports();
-  }
+  // The frame's visibility tests get their pixel counts before the game
+  // starts its next frame (which is when it reads them): collect_reports,
+  // after the flip's wait for the next frame slot, while the GPU draws.
+  g.reports_due = !g.reports.empty();
   g.recording = false;
   g.color = g.depth = nullptr;
   g.frame++;
@@ -1664,6 +1680,12 @@ void flip(const KelvinState &s) {
     log("gpu: visibility tests: %llu, %llu resolved, %llu of them hidden (%s counts)",
         (unsigned long long)g.reports_total, (unsigned long long)g.reports_resolved,
         (unsigned long long)g.reports_hidden, g.vk->occlusion_precise ? "pixel" : "any/none");
+  if (g.frame % 600 == 1 && g.collects) {
+    log("gpu: waited %.2f ms per frame for visibility results (%llu frames)", g.collect_wait_ms / double(g.collects),
+        (unsigned long long)g.collects);
+    g.collect_wait_ms = 0.0;
+    g.collects = 0;
+  }
 }
 
 }  // namespace uc2rt::gpu::render

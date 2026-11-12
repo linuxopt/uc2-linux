@@ -1,0 +1,72 @@
+# A match that got slower the longer it ran
+
+Symptom: a CTF match started at 60 fps and fell to 15–25 fps after a few
+minutes of fighting. The CPU time per frame grew while the draws per frame
+stayed between 90 and 155.
+
+## Finding it
+
+- `UC2_PROFILE=start,seconds` (runtime/src/profiler.cpp) samples the
+  interrupted thread's instruction pointer every millisecond of CPU time.
+  `scripts/profile-report.py` maps the samples to modules and functions.
+  - 97% of the time was on the game's main thread.
+  - About 50% was in `kernel::call` itself: on a closer look, the guard's
+    `fnstenv`/`fldenv`.
+  - 25% was in the vDSO clock.
+- `UC2_KERNEL_STATS=1` counts kernel calls by export and call site. Late in
+  the match, `KeQuerySystemTime` from 0x2fbcaa ran about 11 million times a
+  second.
+- That call is inside DirectSound's wait for a voice to stop (0x2fc900 ->
+  0x2fbc98).
+  - The stop (0x2fca08) sends VOICE_OFF, records the time at
+    `[voice+0x78]`, and waits.
+  - On the console, the setup engine reports the idle voice through a
+    front-end trap. The trap (ISTS bit 4, `FEDECMETH` 0x8000 =
+    SE2FE_IDLE_VOICE, `FEDECPARAM` = the voice) reaches 0x2f9baf ->
+    0x2f956e -> 0x2fb9d3.
+  - Without that report, DirectSound waits 0.5 s and then forces the stop
+    (0x2fbbaf). It counts the forced stops at 0x313388: hundreds per match.
+- `UC2_DPC_LOG=1` lists the DPC routines run. The audio DPC is 0x2f9b88.
+
+## The fixes
+
+- **Stop wait** (hle/dsound.cpp, profile hook `DsoundStopWait`). On entry to
+  0x2fc900, a pending stop that is waiting for the timeout gets its recorded
+  time moved back past 0.5 s. DirectSound's own forced stop then runs at the
+  first poll. The emulated voice processor stops a voice the moment it gets
+  VOICE_OFF, so nothing is lost.
+  - Reporting idle voices with the trap was tried and dropped. On the console
+    a pending trap halts the front end, so DirectSound can't free a voice
+    before its handler runs. Without that halt, a trap could arrive for a
+    voice that had just been freed, and the handler faulted on the empty
+    entry in its per-voice table (`driver+0x88`).
+- **FPU guard** (cpu/fpu_guard.h). Every kernel call and hook saved and
+  restored the full x87 environment, about 45% of the CPU in that match. The
+  guard now reads FCW, FSW and MXCSR and changes only what differs from the
+  runtime defaults. It falls back to the full restore when runtime code
+  changed the x87 status, or when a handler asked for the saved environment.
+  - The guest's pending x87 flags stay set (all masked) while runtime code
+    runs. The tests check both paths.
+- **Front-end sync** (hw/apu.cpp). DirectSound's sync at the start of each
+  notification pass (0x2f9311) waited up to 100 µs every time. A write to
+  `FESEMDATA` (0x1334) is now stored at `FESEMADDR` (0x1324), as the front
+  end does.
+- **Clock reads** (cpu/time.cpp). `KeQuerySystemTime`,
+  `KeQueryPerformanceCounter` and `KeStallExecutionProcessor` with interrupt
+  work pending, below DISPATCH_LEVEL, hand the token over when they return,
+  as `KfLowerIrql` does.
+
+Measured on the same 4.5-minute scripted match with movement and firing:
+
+| | Before | After |
+| --- | --- | --- |
+| Frame rate | 60, falling to 12–24 fps | 52–60 fps throughout |
+| Kernel calls per 10 s (late in the match) | 50–120 million | about 1.5 million |
+| Stops | half a second each | 1,075 forced at once |
+
+## Frame pacing and visibility results
+
+Flips are paced to `[display] fps_limit` (default 60) after the command lock
+is released (gpu/pfifo.cpp). The flipped frame's visibility counts are
+collected after that wait (`render::collect_reports`), while the GPU draws,
+not at the flip. Waiting there made the CPU and GPU take turns.

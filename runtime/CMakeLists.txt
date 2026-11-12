@@ -59,7 +59,7 @@ endfunction()
 # The runtime library the generated game links against. Everything is hidden
 # except what carries UC2RT_API and the guest hooks (hooks.cpp, below).
 set(UC2RT_SOURCES
-    src/log.cpp src/config.cpp src/game.cpp src/hooks.cpp
+    src/log.cpp src/config.cpp src/game.cpp src/hooks.cpp src/profiler.cpp
     src/mem/guest_memory.cpp src/mem/phys_alloc.cpp src/mem/xbe_loader.cpp
     src/kernel/dispatch.cpp src/kernel/data_exports.cpp src/kernel/objects.cpp src/kernel/wait.cpp
     src/kernel/dpc.cpp src/kernel/handles.cpp src/kernel/critsec.cpp src/cpu/indirect.cpp src/cpu/eh.cpp

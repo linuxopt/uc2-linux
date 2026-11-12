@@ -23,6 +23,10 @@ namespace {
 // ---- Registers (offsets from BASE) -----------------------------------------------
 constexpr uint32_t ISTS = 0x1000, IEN = 0x1004, FENADDR = 0x115C, VPVADDR = 0x202C, VPSGEADDR = 0x2030, VPSSLADDR = 0x2034;
 constexpr uint32_t METHODS = 0x20000;  // the voice processor's method port (NV1BA0 PIO)
+// DirectSound's sync with the front end (0x2f9311, at the start of each pass
+// over the voice notifications): it writes a counter to FESEMDATA and waits,
+// up to 100 x 1 us, for the hardware to store it at FESEMADDR.
+constexpr uint32_t FESEMADDR = 0x1324, FESEMDATA = 0x1334;
 
 // ---- Methods (offsets in the method port) -------------------------------------------
 enum : uint32_t {
@@ -387,7 +391,9 @@ void mixer_thread() {
       if (produced - last >= RATE * 5) {
         uint32_t on = 0;
         for (const Voice &s : g_voices) on += s.on;
-        log("apu: %u voices playing, peak level %.3f", on, double(peak));
+        // 0x313388: DirectSound's count of voice stops it forced after the
+        // 0.5 s timeout (0x2fbbc4; hle/dsound.cpp makes them immediate).
+        log("apu: %u voices playing, peak level %.3f, %u stops forced", on, double(peak), M32(0x313388u));
         if (g_logging)
           for (uint32_t v = 0; v < MAX_VOICES; v++)
             if (g_voices[v].on)
@@ -528,6 +534,11 @@ void on_write(uint32_t addr, uint32_t value, int size) {
     M32(BASE + ISTS) = g_ists;
     static uint64_t acks = 0;
     if (++acks % 200 == 1 || (g_logging && acks < 30)) log("apu: interrupt acknowledged %llu times", (unsigned long long)acks);
+    return;
+  }
+  if (addr == BASE + FESEMDATA && size == 4) {  // the front end stores it at FESEMADDR
+    const uint32_t at = reg(FESEMADDR) & 0x0FFFFFFFu;
+    if (phys_ok(at, 4)) M32(mem::KERNEL_WINDOW + at) = value;
     return;
   }
   if (addr >= BASE + METHODS && addr < BASE + METHODS + 0x10000 && size == 4) {

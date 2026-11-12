@@ -42,6 +42,15 @@ hle = "XMountUtilityDrive"
 name = "dsound_gp_command"
 hook = "DspCommandMailbox"
 
+# DirectSound's wait for a stopped voice (0x2fc900): it spins on the clock
+# until the hardware reports the voice idle, else forces the stop after 0.5 s.
+# The emulated voice processor has no idle report, so the hook makes the
+# timeout already due and DirectSound's own forced stop runs at once
+# (runtime/src/hle/dsound.cpp).
+[functions."0x002fc900"]
+name = "dsound_voice_stop_wait"
+hook = "DsoundStopWait"
+
 # XAPI controller functions (XPP): opening and reading controllers go to the
 # runtime's SDL input (runtime/src/hle/xinput.cpp). XGetDevices and
 # XGetDeviceChanges stay original; the runtime keeps their record current.

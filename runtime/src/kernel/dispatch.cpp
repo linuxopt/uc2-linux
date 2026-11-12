@@ -1,3 +1,7 @@
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <algorithm>
 #include <cstdlib>
 #include "kernel/dispatch.h"
 #include "cpu/indirect.h"
@@ -112,6 +116,34 @@ uint32_t kdata_size(uint32_t ord) {
 }
 KDataInit kdata_init_fn(uint32_t ord) { return ord <= MAX_ORDINAL ? g_kdata_reg[ord].init : nullptr; }
 
+namespace {
+void count_call(uint32_t ord, uint32_t ret, const char *name) {
+  static std::mutex mu;
+  static std::unordered_map<uint64_t, uint64_t> &n = *new std::unordered_map<uint64_t, uint64_t>;
+  static std::unordered_map<uint32_t, const char *> &names = *new std::unordered_map<uint32_t, const char *>;
+  static uint64_t last = clock::mono_ns(), total = 0;
+  std::lock_guard<std::mutex> lk(mu);
+  n[(uint64_t(ord) << 32) | ret]++;
+  names[ord] = name;
+  total++;
+  const uint64_t now = clock::mono_ns();
+  if (now - last < 10'000'000'000ull) return;
+  std::vector<std::pair<uint64_t, uint64_t>> v(n.begin(), n.end());
+  std::sort(v.begin(), v.end(), [](auto &a, auto &b) { return a.second > b.second; });
+  std::string line;
+  char buf[96];
+  for (size_t i = 0; i < v.size() && i < 8; i++) {
+    std::snprintf(buf, sizeof buf, " %s@%08x=%llu", names[uint32_t(v[i].first >> 32)], uint32_t(v[i].first),
+                  (unsigned long long)v[i].second);
+    line += buf;
+  }
+  log("kernel: %llu calls in %.0f s:%s", (unsigned long long)total, double(now - last) / 1e9, line.c_str());
+  n.clear();
+  total = 0;
+  last = now;
+}
+}  // namespace
+
 void call(GuestContext &c, uint32_t ord) {
   const ExportInfo *e = find_export(ord);
   if (!e) {
@@ -126,6 +158,9 @@ void call(GuestContext &c, uint32_t ord) {
   FpuGuard guard;
   const uint32_t esp = c.r[ESP];
   const uint32_t ret = M32(esp);
+  // UC2_KERNEL_STATS=1: every 10 s, the most called exports and call sites.
+  static const bool stats = std::getenv("UC2_KERNEL_STATS") != nullptr;
+  if (stats) count_call(ord, ret, e->name);
   CallScope scope{e->name, ret};
   const KArgs args{c.r[ECX], c.r[EDX], esp + 4, e->conv};
   const uint64_t r = h(c, args);

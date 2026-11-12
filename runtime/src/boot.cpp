@@ -1,3 +1,4 @@
+#include "profiler.h"
 #include "boot.h"
 
 #include <dlfcn.h>
@@ -247,6 +248,7 @@ int run(const Options &o) {
   kernel::init_thunks(xbe);
   fs::init(disc, config().data_dir);
   hw::init();
+  profiler::start();
   log("boot: xbe base=0x%x entry=0x%x image end=0x%x stack=0x%x, %u functions", info.base, info.entry, end,
       info.stack_commit, game.func_count);
 

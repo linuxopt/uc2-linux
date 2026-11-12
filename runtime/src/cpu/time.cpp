@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "cpu/thread.h"
+#include "cpu/token.h"
 #include "kernel/dispatch.h"
 #include "kernel/objects.h"
 
@@ -81,13 +82,33 @@ using namespace uc2rt;
 
 UC2_KDATA(KeTickCount, 0, clock::init_tick_count);
 UC2_KDATA(KeTimeIncrement, 0, clock::init_time_increment);
+namespace {
+// Code that polls the clock is usually waiting for something an interrupt
+// will do (DirectSound's stop, 0x2fc900, spins on KeQuerySystemTime until
+// the audio interrupt's DPC confirms it). On the console the interrupt cuts
+// in at once; here its DPC needs the token, so a clock read with interrupt
+// work pending hands the token over when the call returns (as KfLowerIrql
+// does), instead of spinning out the rest of the quantum.
+void let_interrupts_in() {
+  if (!kernel::dpc_pending()) return;
+  if (token::SchedState *s = token::self())
+    if (s->irql.load(std::memory_order_relaxed) < token::DISPATCH_LEVEL)
+      s->pending_yield.store(1, std::memory_order_relaxed);
+}
+}  // namespace
 
-UC2_KERNEL(KeQueryPerformanceCounter) { return clock::tsc(); }
+
+UC2_KERNEL(KeQueryPerformanceCounter) {
+  let_interrupts_in();
+  return clock::tsc();
+}
 UC2_KERNEL(KeQueryPerformanceFrequency) { return clock::TSC_HZ; }
+
 
 // KeQuerySystemTime(OUT PLARGE_INTEGER CurrentTime): VOID.
 UC2_KERNEL(KeQuerySystemTime) {
   M64(a[0]) = uint64_t(clock::system_time());
+  let_interrupts_in();
   return 0;
 }
 
@@ -113,6 +134,7 @@ UC2_KERNEL(KeStallExecutionProcessor) {
     if (c.preempt) token::safepoint(&c);
     __builtin_ia32_pause();
   }
+  let_interrupts_in();
   return 0;
 }
 

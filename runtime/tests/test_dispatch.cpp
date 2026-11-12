@@ -249,10 +249,32 @@ TEST_CASE("fpu_restored", "[dispatch]") {
 
   REQUIRE(g_fcw_in == 0x037F);  // the handler ran with the runtime defaults...
   REQUIRE(g_mxcsr_in == 0x1F80);
-  REQUIRE(g_fsw_in == 0);
+  REQUIRE(g_fsw_in == fsw_before);  // the guest's pending x87 flags stay set (all masked)
   REQUIRE(fcw == 0x027F);  // ...and the guest state is back, flags included
   REQUIRE(mxcsr_after == mxcsr_before);
   REQUIRE(fsw_after == fsw_before);
+}
+
+TEST_CASE("fpu_restored_when_the_runtime_raises_flags", "[dispatch]") {
+  // The guest has no pending x87 flags; the handler raises PE (inexact
+  // long double division). The guard's exact path must take it away again.
+  GuestContext c = make_ctx({0xFFFF0007, 1});
+  uc2_fpu_fnclex();
+  uc2_set_host_fcw(0x027F);
+  const uint16_t fsw_before = uc2_fpu_fnstsw();
+  REQUIRE((fsw_before & 0x3F) == 0);
+
+  uc2_kernel_call(&c, 6);
+
+  uint16_t fcw;
+  __asm__ volatile("fnstcw %0" : "=m"(fcw));
+  const uint16_t fsw_after = uc2_fpu_fnstsw();
+  uc2_fpu_fnclex();
+  uc2_set_host_fcw(0x037F);
+  uc2_set_host_mxcsr(0x1F80);
+
+  REQUIRE(fcw == 0x027F);
+  REQUIRE(fsw_after == fsw_before);  // flags, condition codes and TOP exactly as before
 }
 
 TEST_CASE("fpu_guard_accessors", "[dispatch]") {

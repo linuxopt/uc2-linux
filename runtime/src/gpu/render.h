@@ -29,4 +29,8 @@ bool report(uint32_t va);
 // Internal resolution multiplier (1 = the Xbox's own), from UC2_RES_SCALE.
 float scale();
 
+// After a flip: the flipped frame's visibility-test counts, written once its
+// GPU work is done (waits for it). Called with the command lock held.
+void collect_reports();
+
 }  // namespace uc2rt::gpu::render
