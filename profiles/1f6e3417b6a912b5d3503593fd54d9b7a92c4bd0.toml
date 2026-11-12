@@ -51,6 +51,14 @@ hook = "DspCommandMailbox"
 name = "dsound_voice_stop_wait"
 hook = "DsoundStopWait"
 
+# XACT: is a packet of this stream voice still in flight. At the call made
+# when a voice runs out of data, a packet whose read already finished counts
+# as in flight, as its read would still be running on the console; otherwise
+# streamed music stopped after two packets (runtime/src/hle/dsound.cpp).
+[functions."0x00362d65"]
+name = "xact_stream_in_flight"
+hle = "XactStreamInFlight"
+
 # XAPI controller functions (XPP): opening and reading controllers go to the
 # runtime's SDL input (runtime/src/hle/xinput.cpp). XGetDevices and
 # XGetDeviceChanges stay original; the runtime keeps their record current.

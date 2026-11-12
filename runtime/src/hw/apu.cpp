@@ -27,6 +27,12 @@ constexpr uint32_t METHODS = 0x20000;  // the voice processor's method port (NV1
 // over the voice notifications): it writes a counter to FESEMDATA and waits,
 // up to 100 x 1 us, for the hardware to store it at FESEMADDR.
 constexpr uint32_t FESEMADDR = 0x1324, FESEMDATA = 0x1334;
+// The setup engine's sequencer: SECTL's XCNTMODE (bits 3-4) runs it, XGSCNT
+// counts the samples it has made, and each time the count reaches SSL (the
+// sample limit) it raises ISTS bit 3. DirectSound programs SSL to 2048 and
+// services its streams on that interrupt, handing the voices their next
+// packets.
+constexpr uint32_t SECTL = 0x2000, SSL = 0x2008, XGSCNT = 0x200C, SECTL_XCNTMODE = 0x18;
 
 // ---- Methods (offsets in the method port) -------------------------------------------
 enum : uint32_t {
@@ -82,7 +88,23 @@ std::atomic<bool> g_running{false};
 // The interrupt status (write 1 to clear) and whether an interrupt is due.
 uint32_t g_ists = 0;
 bool g_irq_due = false;
-constexpr uint32_t ISTS_GINTSTS = 1, ISTS_FENINTSTS = 0x20, ISTS_FEVINTSTS = 0x40;
+constexpr uint32_t ISTS_GINTSTS = 1, ISTS_SSLINTSTS = 0x08, ISTS_FENINTSTS = 0x20, ISTS_FEVINTSTS = 0x40;
+uint32_t g_sample_count = 0;  // XGSCNT
+uint32_t reg(uint32_t off);
+
+// Advances the sequencer by one frame (g_mu held): the sample-limit interrupt.
+void sequencer_frame(uint32_t samples) {
+  if (!(reg(SECTL) & SECTL_XCNTMODE)) return;
+  g_sample_count += samples;
+  const uint32_t limit = reg(SSL) & 0xFFFFFFu;
+  if (limit && g_sample_count >= limit) {
+    g_sample_count %= limit;
+    g_ists |= ISTS_GINTSTS | ISTS_SSLINTSTS;
+    M32(BASE + ISTS) = g_ists;
+    if (reg(IEN) & ISTS_SSLINTSTS) g_irq_due = true;
+  }
+  M32(BASE + XGSCNT) = g_sample_count;
+}
 constexpr uint32_t VECTOR = 0x30 + 5;  // IRQ 5
 
 // ---- Diagnostics -------------------------------------------------------------
@@ -92,10 +114,12 @@ struct Seen {
 };
 std::mutex &g_log_mu = *new std::mutex;
 std::map<uint32_t, Seen> &g_seen = *new std::map<uint32_t, Seen>;
-const bool g_logging = [] {
+// UC2_APU_LOG=1 logs voices and the first stream events; 2 logs every one.
+const int g_logging = [] {
   const char *v = std::getenv("UC2_APU_LOG");
-  return v && *v && *v != '0';
+  return v ? std::atoi(v) : 0;
 }();
+bool log_event(int &shown, int cap) { return g_logging >= 2 || (g_logging && shown++ < cap); }
 
 // The encoder DSP's program keeps this word of its memory at 0xCCCCCC while
 // it runs; DirectSound resets the DSP (with a 10 ms stall) whenever it finds
@@ -136,7 +160,7 @@ void notify(uint32_t v, uint32_t n) {
   const uint32_t at = (reg(FENADDR) & 0x0FFFFFFFu) + 16 * (2 + v * 2 + n);
   if (!phys_ok(at, 16)) return;
   static int shown = 0;
-  if (g_logging && shown++ < 30) log("apu: notify voice %u list %u at 0x%08x", v, n, at);
+  if (log_event(shown, 30)) log("apu: notify voice %u list %u at 0x%08x", v, n, at);
   uc2_mem[mem::KERNEL_WINDOW + at + 14] = 1;
   uc2_mem[mem::KERNEL_WINDOW + at + 15] = 0x01;
   // DirectSound's interrupt routine (0x2f9ccc) wants the global bit with the
@@ -370,10 +394,12 @@ void mixer_thread() {
     buf.assign(size_t(n) * 2, 0.0f);
     {
       std::lock_guard<std::mutex> lk(g_mu);
-      if (reg(VPVADDR)) {
-        for (uint32_t off = 0; off < n; off += FRAME)
+      for (uint32_t off = 0; off < n; off += FRAME) {
+        const uint32_t len = std::min(FRAME, n - off);
+        if (reg(VPVADDR))
           for (uint32_t v = 0; v < MAX_VOICES; v++)
-            if (g_voices[v].on) mix_voice(v, buf.data() + 2 * off, std::min(FRAME, n - off));
+            if (g_voices[v].on) mix_voice(v, buf.data() + 2 * off, len);
+        sequencer_frame(len);
       }
     }
     produced += n;
@@ -452,6 +478,7 @@ void method(uint32_t m, uint32_t value) {
       const uint32_t h = value & 0xFFFF;
       if (h >= MAX_VOICES) return;
       Voice &s = g_voices[h];
+      if (g_logging >= 2) log("apu: voice %u on, fmt %08x", h, vfield(h, V_CFG_FMT));
       s.on = true;
       s.frac = 0;
       s.ssl_index = s.ssl_seg = 0;
@@ -463,6 +490,7 @@ void method(uint32_t m, uint32_t value) {
     }
     case M_VOICE_OFF:
     case M_VOICE_RELEASE:
+      if (g_logging >= 2) log("apu: voice %u %s", value & 0xFFFF, m == M_VOICE_OFF ? "off" : "release");
       if ((value & 0xFFFF) < MAX_VOICES) voice_off(value & 0xFFFF, true);
       return;
     case M_VOICE_PAUSE: {
@@ -477,7 +505,7 @@ void method(uint32_t m, uint32_t value) {
       if (v < MAX_VOICES) {
         const uint32_t i = m == M_SET_VOICE_SSL_B ? 1 : 0;
         static int shown = 0;
-        if (g_logging && shown++ < 20) log("apu: voice %u SSL %c base %x count %u", v, 'A' + i, value >> 8, value & 0xFF);
+        if (log_event(shown, 20)) log("apu: voice %u SSL %c base %x count %u", v, 'A' + i, value >> 8, value & 0xFF);
         g_voices[v].ssl_base[i] = value >> 8;
         g_voices[v].ssl_count[i] = value & 0xFF;
       }
@@ -534,6 +562,15 @@ void on_write(uint32_t addr, uint32_t value, int size) {
     M32(BASE + ISTS) = g_ists;
     static uint64_t acks = 0;
     if (++acks % 200 == 1 || (g_logging && acks < 30)) log("apu: interrupt acknowledged %llu times", (unsigned long long)acks);
+    return;
+  }
+  if (addr == BASE + XGSCNT && size == 4) {  // restarts the sample count
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_sample_count = value;
+    return;
+  }
+  if (addr == BASE + SECTL && (value & SECTL_XCNTMODE)) {  // the sequencer runs: so does the mixer
+    start_mixer();
     return;
   }
   if (addr == BASE + FESEMDATA && size == 4) {  // the front end stores it at FESEMADDR

@@ -405,6 +405,14 @@ UC2_KERNEL(NtOpenFile) { return open_or_create(a[0], a[1], a[2], a[3], FILE_OPEN
 UC2_KERNEL(NtReadFile) {
   uint32_t n = 0;
   const uint32_t st = do_read(a[0], a[5], a[6], a[7], &n);
+  // UC2_IO_LOG=1: every read (handle, offset, length, result, event, APC).
+  static const bool io_log = [] {
+    const char *v = std::getenv("UC2_IO_LOG");
+    return v && *v && *v != '0';
+  }();
+  if (io_log)
+    log("io: read handle 0x%x at %lld, %u bytes -> status 0x%08x, %u read (event 0x%x, apc 0x%08x)", a[0],
+        a[7] ? (long long)le64(a[7]) : -1LL, a[6], st, n, a[1], a[2]);
   return complete(st, n, a[4], a[1], st == STATUS_SUCCESS || st == STATUS_END_OF_FILE ? a[2] : 0, a[3]);
 }
 
