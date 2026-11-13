@@ -16,6 +16,7 @@
 #include "gpu/gfx_settings.h"
 #include "gpu/psh.h"
 #include "gpu/render.h"
+#include "gpu/ssao.h"
 #include "gpu/texpack.h"
 #include "gpu/texture.h"
 #include "gpu/vsh.h"
@@ -80,6 +81,7 @@ struct R {
   VkPhysicalDeviceMemoryProperties memprops{};
   VkDeviceSize ubo_align = 256;
   VkFormat depth_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+  bool depth_sampled = false;  // depth buffers made sampled (ambient occlusion)
   PFN_vkCmdPushDescriptorSetKHR push_descriptors = nullptr;
   VkCommandPool pool = VK_NULL_HANDLE;
   VkCommandBuffer cmd = VK_NULL_HANDLE, upload = VK_NULL_HANDLE;
@@ -113,6 +115,13 @@ struct R {
   float scale = 1.0f;
   bool failed = false;
   uint64_t draws = 0, skipped = 0, flushes = 0;
+  // Ambient occlusion (gpu/ssao.h): the full-size colour surface the frame's
+  // 3D scene is drawn to (draws that test and write depth), its depth
+  // buffer, how many such draws there were since the depth buffer was last
+  // cleared, and whether this frame has had its occlusion.
+  uint32_t scene_color = ~0u, scene_depth = ~0u, scene_draws = 0, scene_w = 0, scene_h = 0;
+  bool ao_done = false;
+  uint64_t ao_frames = 0;
   float max_aniso = 1.0f;
   // Visibility tests: an occlusion query around every draw made while the
   // pixel counter is on; the queries since the last CLEAR_REPORT_VALUE make
@@ -265,6 +274,10 @@ bool init_once() {
   VkFormatProperties fp;
   vkGetPhysicalDeviceFormatProperties(g.vk->phys, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
   if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) g.depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
+  // Ambient occlusion reads the scene's depth buffer.
+  vkGetPhysicalDeviceFormatProperties(g.vk->phys, g.depth_format, &fp);
+  g.depth_sampled = gfx_settings().ssao && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+  if (gfx_settings().ssao && !g.depth_sampled) log("gpu: ambient occlusion unavailable: depth buffers can't be sampled");
   g.push_descriptors = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(
       vkGetDeviceProcAddr(g.vk->device, "vkCmdPushDescriptorSetKHR"));
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -447,7 +460,7 @@ Target *target(std::unordered_map<uint32_t, Target> &map, uint32_t offset, uint3
   t.used_w = w;
   t.used_h = h;
   const VkImageUsageFlags usage =
-      depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+      depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (g.depth_sampled ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u)
             : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                   VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   if (!make_image(&t.im, depth ? g.depth_format : VK_FORMAT_B8G8R8A8_UNORM, iw, ih, 1, false, usage, depth)) {
@@ -1416,6 +1429,71 @@ void skip(const char *why) {
 }
 }  // namespace
 
+// Ambient occlusion, once per frame, between the 3D scene and the HUD. A
+// match frame (UC2_GPU_DRAWLOG) draws the scene to the full-size surface
+// with a less-or-equal depth test, a few offscreen passes in between
+// (reflections: no depth buffer), then its glow: the scene shrunk into small
+// surfaces with the scene's depth buffer still bound and an always-passing
+// depth test; then the HUD (always-passing as well, on the full-size
+// surface). So the scene is over at the first draw to another surface that
+// keeps the scene's depth buffer, tests always (or not at all), and comes
+// after at least kSceneDraws draws that tested and wrote depth (since that
+// buffer was last cleared, so a sky zone drawn first doesn't count). Menus
+// have no such scene and get none. True when it ran (rendering ended: the
+// caller binds its targets again).
+constexpr uint32_t kSceneDraws = 16;
+constexpr uint32_t kDepthAlways = 0x207;
+
+void note_scene_draw(const KelvinState &s, const Surface &sf) {
+  if (!g.depth_sampled || !g.depth || !s.r(DEPTH_TEST_ENABLE) || !s.r(DEPTH_MASK)) return;
+  if (sf.aspect_w < 640 || sf.aspect_h < 448) return;  // offscreen passes (reflections, shadows)
+  if (g.scene_color != g.color->offset || g.scene_depth != g.depth->offset) {
+    g.scene_color = g.color->offset;
+    g.scene_depth = g.depth->offset;
+    g.scene_draws = 0;
+  }
+  // The scene's size (the depth buffer is also bound to the glow's smaller
+  // surfaces later, which changes its used size).
+  g.scene_w = std::min(g.color->used_w, g.depth->used_w);
+  g.scene_h = std::min(g.color->used_h, g.depth->used_h);
+  g.scene_draws++;
+}
+
+// UC2_GPU_DRAWLOG=n: frame n's draws and clears, one line each (surfaces,
+// size, depth test and write), for finding where its scene ends.
+bool drawlog() {
+  static const long n = std::getenv("UC2_GPU_DRAWLOG") ? std::atol(std::getenv("UC2_GPU_DRAWLOG")) : -1;
+  return n >= 0 && g.frame == uint64_t(n);
+}
+
+bool scene_over(const KelvinState &s, const Surface &sf, uint64_t vs, uint32_t count) {
+  note_scene_draw(s, sf);
+  if (drawlog())
+    log("gpu: drawlog: draw colour 0x%08x depth 0x%08x %ux%u ztest %u func 0x%x zwrite %u blend %u, program "
+        "%016llx, %u vertices, scene draws %u",
+        g.color ? g.color->offset : 0, g.depth ? g.depth->offset : 0, sf.aspect_w, sf.aspect_h,
+        s.r(DEPTH_TEST_ENABLE), s.r(DEPTH_FUNC), s.r(DEPTH_MASK), s.r(BLEND_ENABLE), (unsigned long long)vs, count,
+        g.scene_draws);
+  const bool always = !s.r(DEPTH_TEST_ENABLE) || s.r(DEPTH_FUNC) == kDepthAlways;
+  if (g.ao_done || g.scene_draws < kSceneDraws || !always || !g.color || !g.depth ||
+      g.color->offset == g.scene_color || g.depth->offset != g.scene_depth || !ssao::wanted())
+    return false;
+  g.ao_done = true;
+  auto dt = g.depths.find(g.scene_depth);
+  auto ct = g.colors.find(g.scene_color);
+  if (dt == g.depths.end() || !dt->second.im.img || ct == g.colors.end() || !ct->second.im.img) return false;
+  Target &d = dt->second, &c = ct->second;
+  end_rendering();
+  transition(g.cmd, d.im, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+  transition(g.cmd, c.im, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  const uint32_t w = g.scene_w, h = g.scene_h;
+  if (ssao::apply(*g.vk, g.cmd, d.im.view, c.im.view, w, h) && g.ao_frames++ == 0)
+    log("gpu: ambient occlusion on the scene at 0x%08x (%ux%u), after %u scene draws", g.scene_color, w, h,
+        g.scene_draws);
+  g.rendering_target_dirty = true;
+  return true;
+}
+
 void draw(const KelvinState &s) {
   if (!init_once()) return;
   begin_frame();
@@ -1624,6 +1702,10 @@ void draw(const KelvinState &s) {
       w[i].pImageInfo = &imgs[t];
     }
   }
+  if (scene_over(s, sf, vh, count) && !bind_targets(s, sf)) {
+    skip("no surface");
+    return;
+  }
   vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
   g.push_descriptors(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 6, w);
   set_viewport_scissor(s);
@@ -1708,6 +1790,10 @@ void clear(const KelvinState &s, uint32_t flags) {
     a.clearValue.color.float32[3] = float(c >> 24) / 255.0f;
     att[n++] = a;
   }
+  if (drawlog())
+    log("gpu: drawlog: clear 0x%x colour 0x%08x depth 0x%08x", flags, g.color ? g.color->offset : 0,
+        g.depth ? g.depth->offset : 0);
+  if ((flags & 1) && g.depth && g.depth->offset == g.scene_depth) g.scene_draws = 0;
   if ((flags & 3) && g.depth) {
     const uint32_t z = s.r(ZSTENCIL_CLEAR_VALUE);
     const bool z16 = ((s.r(SURFACE_FORMAT) >> 4) & 0xF) == 1;
@@ -1794,11 +1880,18 @@ void flip(const KelvinState &s) {
   g.reports_due = !g.reports.empty();
   g.recording = false;
   g.color = g.depth = nullptr;
+  g.ao_done = false;
+  g.scene_draws = 0;
   g.frame++;
   if (g.frame % 600 == 1)
     log("gpu: frame %llu: %llu draws (%llu skipped, %llu mid-frame flushes), %zu programs, %zu pixel shaders, %zu pipelines, %zu textures",
         (unsigned long long)g.frame, (unsigned long long)g.draws, (unsigned long long)g.skipped, (unsigned long long)g.flushes, g.vs.size(),
         g.fs.size(), g.pipelines.size(), g.textures.size());
+  if (g.frame % 600 == 1 && ssao::wanted()) {
+    static uint64_t last = 0;
+    log("gpu: ambient occlusion in %llu of the last 600 frames", (unsigned long long)(g.ao_frames - last));
+    last = g.ao_frames;
+  }
   if (g.frame % 600 == 1 && g.reports_total)
     log("gpu: visibility tests: %llu, %llu resolved, %llu of them hidden (%s counts)",
         (unsigned long long)g.reports_total, (unsigned long long)g.reports_resolved,

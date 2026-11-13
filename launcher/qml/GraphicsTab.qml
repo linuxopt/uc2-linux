@@ -122,6 +122,16 @@ ScrollView {
             hint: qsTr("Negative values keep textures sharper at a distance.")
             from: -2; to: 2; stepSize: 0.25; defaultValue: 0; decimals: 2
         }
+        SectionTitle { text: qsTr("Lighting") }
+        SettingSwitch {
+            section: "graphics"; key: "ssao"; label: qsTr("Ambient occlusion (SSAO)")
+            hint: qsTr("Soft shadows in corners, creases and where things meet the ground, worked out from the scene's depth. The HUD and menus are left as they are.")
+            defaultValue: true
+        }
+        SettingSlider {
+            section: "graphics"; key: "ssao_strength"; label: qsTr("Ambient occlusion strength")
+            from: 0; to: 200; defaultValue: 100; suffix: "%"
+        }
         SectionTitle { text: qsTr("Smoothness") }
         SettingSwitch {
             section: "graphics"; key: "shader_cache"; label: qsTr("Save compiled shaders")

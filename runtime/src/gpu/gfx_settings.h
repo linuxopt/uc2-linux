@@ -2,7 +2,8 @@
 // game starts. Environment variables override some of them for testing:
 // UC2_RES_SCALE (internal_scale), UC2_UPSCALER, UC2_SHARPEN (0-100),
 // UC2_AA (UC2_SMAA_SPLIT=1: SMAA on the right half only), UC2_SHADER_CACHE
-// (0 turns the cache off), UC2_ASPECT, UC2_SKIP_BOOT_WAITS (0 keeps them).
+// (0 turns the cache off), UC2_ASPECT, UC2_SKIP_BOOT_WAITS (0 keeps them),
+// UC2_SSAO (0 or 1), UC2_SSAO_RADIUS, UC2_SSAO_STRENGTH.
 #pragma once
 #include <string>
 
@@ -23,6 +24,10 @@ struct GfxSettings {
   float anisotropy = 16.0f;  // 1 = off
   float lod_bias = 0.0f;
   bool shader_cache = true;
+  // Screen-space ambient occlusion (gpu/ssao.h): radius in game units,
+  // strength 0-2.
+  bool ssao = true;
+  float ssao_radius = 80.0f, ssao_strength = 1.0f;
   // Texture dumps and HD texture packs (gpu/texpack.h).
   bool texture_packs = true, texture_dump = false;
   // 3D view and picture shape: auto (the window's), 4:3, 16:9, 16:10, 21:9,

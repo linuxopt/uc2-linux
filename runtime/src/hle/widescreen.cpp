@@ -24,6 +24,7 @@
 
 #include "gpu/display.h"
 #include "gpu/gfx_settings.h"
+#include "gpu/ssao.h"
 #include "hle/registry.h"
 #include "log.h"
 
@@ -54,12 +55,19 @@ UC2_HLE(ProjectionEntry) {
 }
 
 UC2_HLE(ProjectionExit) {
-  if (!tl_proj_out || !widened()) return;
+  if (!tl_proj_out) return;
   // Only the 4:3 view: the aspect passed is width over height times the
   // game's pixel shape at 0x467DE4 (0.909). Square render targets keep theirs.
   const float aspect = F32(tl_proj_args + 12), k = F32(0x467DE4u);
-  if (k > 0.0f && std::fabs(aspect / k - float(kNarrow)) < 0.01f)
-    F32(tl_proj_out) *= float(kNarrow / display::view_aspect());
+  if (k > 0.0f && std::fabs(aspect / k - float(kNarrow)) < 0.01f) {
+    if (widened()) F32(tl_proj_out) *= float(kNarrow / display::view_aspect());
+    // The scene's view, for ambient occlusion: M[0][0] and M[1][1] are 1 /
+    // tan of the half fields of view; near and far are the last arguments.
+    const float m00 = F32(tl_proj_out), m11 = F32(tl_proj_out + 20);
+    if (m00 != 0.0f && m11 != 0.0f)
+      gpu::ssao::set_projection(1.0f / std::fabs(m00), 1.0f / std::fabs(m11), F32(tl_proj_args + 16),
+                                F32(tl_proj_args + 20));
+  }
   tl_proj_out = 0;
 }
 

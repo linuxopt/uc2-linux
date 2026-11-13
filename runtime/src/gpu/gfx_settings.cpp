@@ -40,6 +40,13 @@ GfxSettings load() {
   s.anisotropy = float(gr["anisotropy"].value_or(16.0));
   s.lod_bias = float(gr["lod_bias"].value_or(0.0));
   s.shader_cache = gr["shader_cache"].value_or(true);
+  s.ssao = gr["ssao"].value_or(true);
+  s.ssao_strength = float(gr["ssao_strength"].value_or(100.0)) / 100.0f;
+  if (const char *e = std::getenv("UC2_SSAO")) s.ssao = *e == '1';
+  if (const char *e = std::getenv("UC2_SSAO_RADIUS")) s.ssao_radius = float(std::atof(e));
+  if (const char *e = std::getenv("UC2_SSAO_STRENGTH")) s.ssao_strength = float(std::atof(e)) / 100.0f;
+  s.ssao_radius = std::clamp(s.ssao_radius, 4.0f, 512.0f);
+  s.ssao_strength = std::clamp(s.ssao_strength, 0.0f, 2.0f);
   s.texture_packs = gr["texture_packs"].value_or(true);
   s.texture_dump = gr["texture_dump"].value_or(false);
   s.aspect = gr["aspect"].value_or(std::string("auto"));
@@ -82,11 +89,11 @@ GfxSettings load() {
   s.aa = s.aa_name == "fxaa" ? PostAA::Fxaa : (s.aa_name == "smaa" || msaa) ? PostAA::Smaa : PostAA::Off;
   s.texture_filter = tf == "bilinear" ? TexFilter::Bilinear : tf == "trilinear" ? TexFilter::Trilinear : TexFilter::Default;
   log("gpu: graphics: internal resolution %s, upscaler %s%s, sharpening %d%%, anti-aliasing %s%s, "
-      "anisotropy %gx, LOD bias %g, texture filter %s, shader cache %s, aspect %s; frame rate limit %d, vsync %s, "
+      "ambient occlusion %s, anisotropy %gx, LOD bias %g, texture filter %s, shader cache %s, aspect %s; frame rate limit %d, vsync %s, "
       "window %s; boot waits %s, blood %s",
       s.internal_scale ? (std::to_string(int(s.internal_scale)) + "x").c_str() : "match window", u.c_str(),
       u == "nis" ? " (not available: FSR 1)" : "", int(s.sharpening * 100.0f + 0.5f), s.aa_name.c_str(),
-      msaa ? " (not available: SMAA)" : "",
+      msaa ? " (not available: SMAA)" : "", s.ssao ? ("on, " + std::to_string(int(s.ssao_strength * 100.0f + 0.5f)) + "%").c_str() : "off",
       double(s.anisotropy), double(s.lod_bias), tf.c_str(), s.shader_cache ? "on" : "off", s.aspect.c_str(),
       s.fps_limit, s.vsync.c_str(), s.mode.c_str(), s.skip_boot_waits ? "skipped" : "kept", s.blood.c_str());
   return s;
