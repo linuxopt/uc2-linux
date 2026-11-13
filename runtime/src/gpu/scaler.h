@@ -1,7 +1,8 @@
 // Post-processing between the finished frame and the window: optional
-// anti-aliasing at the game's resolution (FXAA), the upscaling filter (AMD
-// FidelityFX FSR 1 EASU, Lanczos-3, Catmull-Rom bicubic, or bilinear) and
-// sharpening (FSR 1 RCAS), as the Graphics tab chooses (gfx_settings.h).
+// anti-aliasing at the game's resolution (SMAA or FXAA), the upscaling
+// filter (AMD FidelityFX FSR 1 EASU, Lanczos-3, Catmull-Rom bicubic, or
+// bilinear) and sharpening (FSR 1 RCAS), as the Graphics tab chooses
+// (gfx_settings.h).
 // Nearest, integer and plain bilinear scaling without other passes are a
 // blit and don't come here.
 #pragma once
@@ -23,8 +24,8 @@ bool wanted(uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h);
 VkImage process(const display::VkContext &vk, VkCommandBuffer cmd, VkImage src, VkImageView view, uint32_t w,
                 uint32_t h, uint32_t iw, uint32_t ih, uint32_t dw, uint32_t dh);
 
-// The GLSL of each pass, for the tests: "fxaa", "easu", "rcas", "lanczos",
-// "bicubic", "bilinear".
+// The GLSL of each pass, for the tests: "fxaa", "smaa_edges", "smaa_weights",
+// "smaa_blend", "easu", "rcas", "lanczos", "bicubic", "bilinear".
 std::string glsl(const std::string &pass);
 
 }  // namespace uc2rt::gpu::scaler

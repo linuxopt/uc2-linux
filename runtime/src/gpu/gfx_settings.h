@@ -1,22 +1,22 @@
 // The launcher's [graphics] settings (settings.toml), read once when the
 // game starts. Environment variables override some of them for testing:
 // UC2_RES_SCALE (internal_scale), UC2_UPSCALER, UC2_SHARPEN (0-100),
-// UC2_AA, UC2_SHADER_CACHE (0 turns the cache off), UC2_ASPECT,
-// UC2_SKIP_BOOT_WAITS (0 keeps them).
+// UC2_AA (UC2_SMAA_SPLIT=1: SMAA on the right half only), UC2_SHADER_CACHE
+// (0 turns the cache off), UC2_ASPECT, UC2_SKIP_BOOT_WAITS (0 keeps them).
 #pragma once
 #include <string>
 
 namespace uc2rt::gpu {
 
 enum class Upscaler { Bilinear, Nearest, Integer, Bicubic, Lanczos, Fsr1 };
-enum class PostAA { Off, Fxaa };
+enum class PostAA { Off, Fxaa, Smaa };
 enum class TexFilter { Default, Bilinear, Trilinear };
 
 struct GfxSettings {
   float internal_scale = 2.0f;  // 0: match the window
   Upscaler upscaler = Upscaler::Fsr1;
   float sharpening = 0.3f;  // 0-1, AMD FSR 1 RCAS; 0 = off
-  PostAA aa = PostAA::Fxaa;
+  PostAA aa = PostAA::Smaa;
   std::string aa_name = "smaa";        // as chosen, for the log
   std::string upscaler_name = "fsr1";  // as chosen, for the log
   TexFilter texture_filter = TexFilter::Default;

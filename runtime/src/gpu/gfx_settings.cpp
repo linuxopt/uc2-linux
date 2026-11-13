@@ -76,16 +76,17 @@ GfxSettings load() {
                : u == "bicubic" ? Upscaler::Bicubic
                : u == "lanczos" ? Upscaler::Lanczos
                                 : Upscaler::Fsr1;  // fsr1, and nis (not available: FSR 1 instead)
-  // Post-process anti-aliasing: FXAA (SMAA and MSAA are not available yet:
-  // FXAA stands in for SMAA; MSAA falls back to off).
-  s.aa = (s.aa_name == "fxaa" || s.aa_name == "smaa") ? PostAA::Fxaa : PostAA::Off;
+  // Post-process anti-aliasing: SMAA 1x or FXAA. MSAA is not available
+  // yet: SMAA stands in for it.
+  const bool msaa = s.aa_name.rfind("msaa", 0) == 0;
+  s.aa = s.aa_name == "fxaa" ? PostAA::Fxaa : (s.aa_name == "smaa" || msaa) ? PostAA::Smaa : PostAA::Off;
   s.texture_filter = tf == "bilinear" ? TexFilter::Bilinear : tf == "trilinear" ? TexFilter::Trilinear : TexFilter::Default;
   log("gpu: graphics: internal resolution %s, upscaler %s%s, sharpening %d%%, anti-aliasing %s%s, "
       "anisotropy %gx, LOD bias %g, texture filter %s, shader cache %s, aspect %s; frame rate limit %d, vsync %s, "
       "window %s; boot waits %s, blood %s",
       s.internal_scale ? (std::to_string(int(s.internal_scale)) + "x").c_str() : "match window", u.c_str(),
       u == "nis" ? " (not available: FSR 1)" : "", int(s.sharpening * 100.0f + 0.5f), s.aa_name.c_str(),
-      s.aa_name == "smaa" ? " (FXAA for now)" : s.aa_name.rfind("msaa", 0) == 0 ? " (not available: off)" : "",
+      msaa ? " (not available: SMAA)" : "",
       double(s.anisotropy), double(s.lod_bias), tf.c_str(), s.shader_cache ? "on" : "off", s.aspect.c_str(),
       s.fps_limit, s.vsync.c_str(), s.mode.c_str(), s.skip_boot_waits ? "skipped" : "kept", s.blood.c_str());
   return s;

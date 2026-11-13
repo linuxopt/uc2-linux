@@ -275,7 +275,8 @@ TEST_CASE("bump matrices, luminance and the eye vector reach the uniforms") {
 }
 
 TEST_CASE("every post-processing pass compiles, FSR 1 included") {
-  for (const char *pass : {"fxaa", "easu", "rcas", "lanczos", "bicubic", "bilinear"}) {
+  for (const char *pass :
+       {"fxaa", "smaa_edges", "smaa_weights", "smaa_blend", "easu", "rcas", "lanczos", "bicubic", "bilinear"}) {
     std::string err;
     const bool ok = compiles(scaler::glsl(pass), shaderc_compute_shader, &err);
     INFO(pass << ": " << err);

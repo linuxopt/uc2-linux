@@ -94,10 +94,10 @@ ScrollView {
             defaultValue: "smaa"
             options: [
                 {text: qsTr("Off"), value: "off"}, {text: "FXAA", value: "fxaa"},
-                {text: qsTr("SMAA (not available yet: uses FXAA)"), value: "smaa"},
-                {text: qsTr("MSAA 2× (not available yet)"), value: "msaa2"},
-                {text: qsTr("MSAA 4× (not available yet)"), value: "msaa4"},
-                {text: qsTr("MSAA 8× (not available yet)"), value: "msaa8"}
+                {text: "SMAA", value: "smaa"},
+                {text: qsTr("MSAA 2× (not available yet: uses SMAA)"), value: "msaa2"},
+                {text: qsTr("MSAA 4× (not available yet: uses SMAA)"), value: "msaa4"},
+                {text: qsTr("MSAA 8× (not available yet: uses SMAA)"), value: "msaa8"}
             ]
             disabledValues: ["msaa2", "msaa4", "msaa8"].filter(v => Number(v.slice(4)) > root.maxMsaa)
         }

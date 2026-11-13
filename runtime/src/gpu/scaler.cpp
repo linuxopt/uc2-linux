@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -63,6 +64,136 @@ const char *kFxaa =
     "  vec3 b = a * 0.5 + 0.25 * (tap(uv - dir * 0.5) + tap(uv + dir * 0.5));\n"
     "  float lb = luma(b);\n"
     "  imageStore(dst, p, vec4((lb < lo || lb > hi) ? a : b, 1.0));\n"
+    "}\n";
+
+// SMAA 1x (Jimenez et al., "SMAA: Enhanced Subpixel Morphological
+// Antialiasing"), in three passes at the game's resolution. The areas the
+// reference implementation looks up in its precomputed AreaTex are worked out
+// here directly, from the same MLAA reconstruction, and the line ends are
+// searched texel by texel instead of through SearchTex.
+//
+// 1. Edges (rgba8, r = an edge on the pixel's left, g = on its top): luma
+//    steps over the threshold that hold up against the neighbourhood's other
+//    steps (local contrast adaptation).
+const char *kSmaaEdges =
+    "const float kThreshold = 0.08;\n"
+    "float L(ivec2 q) { return dot(at(q), vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "void main() {\n"
+    "  ivec2 p = pixel();\n"
+    "  if (outside(p)) return;\n"
+    "  float c = L(p);\n"
+    "  vec2 n = vec2(L(p + ivec2(-1, 0)), L(p + ivec2(0, -1)));\n"
+    "  vec2 d = abs(c - n);\n"
+    "  vec2 e = step(vec2(kThreshold), d);\n"
+    "  if (p.x == 0) e.x = 0.0;\n"
+    "  if (p.y == 0) e.y = 0.0;\n"
+    "  if (e.x + e.y == 0.0) { imageStore(dst, p, vec4(0.0)); return; }\n"
+    "  vec2 m = max(d, abs(c - vec2(L(p + ivec2(1, 0)), L(p + ivec2(0, 1)))));\n"
+    "  m = max(m, abs(n - vec2(L(p + ivec2(-2, 0)), L(p + ivec2(0, -2)))));\n"
+    // A step much weaker than its neighbourhood's strongest is the soft side
+    // of a stronger edge: left out, so it doesn't blur.
+    "  e *= step(vec2(max(m.x, m.y)), 2.0 * d);\n"
+    "  imageStore(dst, p, vec4(e, 0.0, 0.0));\n"
+    "}\n";
+
+// 2. Blend weights (rgba8): for the edge on the pixel's top, x = how much the
+//    pixel takes from the one above, y = how much the one above takes from
+//    it; z and w the same for the edge on its left. The edge's line is
+//    followed both ways to its ends; at each end a crossing edge on one side
+//    makes a step, and the line through the steps' midpoints (MLAA's
+//    reconstruction: L, Z and U shapes) cuts each pixel along the line; the
+//    area it cuts off is the weight.
+const char *kSmaaWeights =
+    "const int kSearch = 32;\n"
+    "vec2 E(ivec2 q) {\n"
+    "  if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.sz.xy))) return vec2(0.0);\n"
+    "  return texelFetch(src, q, 0).rg;\n"
+    "}\n"
+    "bool on(ivec2 q, bool horiz) { vec2 e = E(q); return (horiz ? e.g : e.r) > 0.5; }\n"
+    // The height of the line at an end: -0.5 when the crossing edge is on the
+    // pixel's side, +0.5 on the neighbour's, 0 with none (or both).
+    "float step_at(ivec2 q, ivec2 across, bool horiz) {\n"
+    "  bool own = on(q, !horiz), other = on(q + across, !horiz);\n"
+    "  return own == other ? 0.0 : own ? -0.5 : 0.5;\n"
+    "}\n"
+    // The areas a straight piece of the line, from height f0 to f1 over w,
+    // cuts off on the pixel's side (x) and the neighbour's (y).
+    "vec2 piece(float f0, float f1, float w) {\n"
+    "  if (f0 * f1 >= 0.0) { float a = 0.5 * (f0 + f1) * w; return a < 0.0 ? vec2(-a, 0.0) : vec2(0.0, a); }\n"
+    "  float t = f0 / (f0 - f1), a0 = 0.5 * f0 * t * w, a1 = 0.5 * f1 * (1.0 - t) * w;\n"
+    "  return vec2(max(-a0, 0.0) + max(-a1, 0.0), max(a0, 0.0) + max(a1, 0.0));\n"
+    "}\n"
+    // The pixel is `before` pixels from the line's start, `after` from its
+    // end; the line's height goes from `s0` at the start to 0 at the middle
+    // and on to `s1` at the end.
+    "vec2 area(float before, float after, float s0, float s1) {\n"
+    "  float mid = 0.5 * (before + after + 1.0), u = before, v = before + 1.0;\n"
+    "  vec2 a = vec2(0.0);\n"
+    "  if (u < mid) { float b = min(v, mid); a += piece(s0 * (1.0 - u / mid), s0 * (1.0 - b / mid), b - u); }\n"
+    "  if (v > mid) { float b = max(u, mid); a += piece(s1 * (b / mid - 1.0), s1 * (v / mid - 1.0), v - b); }\n"
+    "  return a;\n"
+    "}\n"
+    // The edge on p's top (horiz: the line runs along x, the neighbour is
+    // above) or on its left (the line runs along y, the neighbour is left).
+    "vec2 weights(ivec2 p, bool horiz) {\n"
+    "  ivec2 along = horiz ? ivec2(1, 0) : ivec2(0, 1), across = horiz ? ivec2(0, -1) : ivec2(-1, 0);\n"
+    "  int before = 0, after = 0;\n"
+    "  ivec2 c = p;\n"
+    "  float s0 = 0.0, s1 = 0.0;\n"
+    // Back to the start: up to a crossing edge or where the line stops.
+    "  for (int i = 0; i <= kSearch; i++) {\n"
+    "    s0 = i == kSearch ? 0.0 : step_at(c, across, horiz);\n"
+    "    if (i == kSearch || on(c, !horiz) || on(c + across, !horiz) || !on(c - along, horiz)) break;\n"
+    "    c -= along;\n"
+    "    before++;\n"
+    "  }\n"
+    "  c = p;\n"
+    "  for (int i = 0; i <= kSearch; i++) {\n"
+    "    ivec2 n = c + along;\n"
+    "    s1 = i == kSearch ? 0.0 : step_at(n, across, horiz);\n"
+    "    if (i == kSearch || on(n, !horiz) || on(n + across, !horiz) || !on(n, horiz)) break;\n"
+    "    c = n;\n"
+    "    after++;\n"
+    "  }\n"
+    "  if (s0 == 0.0 && s1 == 0.0) return vec2(0.0);\n"
+    "  return area(float(before), float(after), s0, s1);\n"
+    "}\n"
+    "void main() {\n"
+    "  ivec2 p = pixel();\n"
+    "  if (outside(p)) return;\n"
+    "  vec2 e = E(p);\n"
+    "  vec4 w = vec4(0.0);\n"
+    "  if (e.g > 0.5) w.xy = weights(p, true);\n"
+    "  if (e.r > 0.5) w.zw = weights(p, false);\n"
+    "  imageStore(dst, p, w);\n"
+    "}\n";
+
+// 3. Neighbourhood blending: each pixel mixes with the neighbours across its
+//    edges by the weights (the stronger direction only, as SMAA does), in
+//    linear light.
+const char *kSmaaBlend =
+    "layout(set = 0, binding = 2) uniform sampler2D wts;\n"
+    "vec4 W(ivec2 q) { return texelFetch(wts, clamp(q, ivec2(0), pc.sz.xy - 1), 0); }\n"
+    "vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }\n"
+    "vec3 two(vec3 c, ivec2 p, ivec2 da, float a, ivec2 db, float b) {\n"
+    "  float s = a + b;\n"
+    "  return (a / s) * mix(c, lin(at(p + da)), a) + (b / s) * mix(c, lin(at(p + db)), b);\n"
+    "}\n"
+    "void main() {\n"
+    "  ivec2 p = pixel();\n"
+    "  if (outside(p)) return;\n"
+    // c0.x: UC2_SMAA_SPLIT, the left half left as it is (for comparing).
+    "  if (pc.c0.x != 0u && p.x < pc.sz.x / 2) { imageStore(dst, p, vec4(at(p), 1.0)); return; }\n"
+    "  vec4 w = W(p);\n"
+    "  float up = w.x, left = w.z;\n"
+    "  float down = p.y + 1 < pc.sz.y ? W(p + ivec2(0, 1)).y : 0.0;\n"
+    "  float right = p.x + 1 < pc.sz.x ? W(p + ivec2(1, 0)).w : 0.0;\n"
+    "  vec3 c = at(p);\n"
+    "  if (up + left + down + right < 1e-5) { imageStore(dst, p, vec4(c, 1.0)); return; }\n"
+    "  c = lin(c);\n"
+    "  vec3 o = max(left, right) > max(up, down) ? two(c, p, ivec2(-1, 0), left, ivec2(1, 0), right)\n"
+    "                                           : two(c, p, ivec2(0, -1), up, ivec2(0, 1), down);\n"
+    "  imageStore(dst, p, vec4(pow(o, vec3(1.0 / 2.2)), 1.0));\n"
     "}\n";
 
 const char *kLanczos =
@@ -167,6 +298,9 @@ std::string glsl(const std::string &pass) {
   }
   s += kDecl;
   if (pass == "fxaa") return s + kFxaa;
+  if (pass == "smaa_edges") return s + kSmaaEdges;
+  if (pass == "smaa_weights") return s + kSmaaWeights;
+  if (pass == "smaa_blend") return s + kSmaaBlend;
   if (pass == "lanczos") return s + kLanczos;
   if (pass == "bicubic") return s + kBicubic;
   return s + kBilinear;
@@ -199,7 +333,8 @@ struct State {
   PFN_vkCmdPushDescriptorSetKHR push = nullptr;
   std::map<std::string, VkPipeline> pipes;
   std::set<std::string> broken;
-  Target tmp[3];  // anti-aliased, upscaled, sharpened
+  Target tmp[3];   // anti-aliased, upscaled, sharpened
+  Target smaa[2];  // SMAA's edges and blend weights
   VkPhysicalDeviceMemoryProperties memprops{};
 };
 State g;
@@ -210,12 +345,15 @@ bool init(const display::VkContext &vk) {
   g.vk = &vk;
   vkGetPhysicalDeviceMemoryProperties(vk.phys, &g.memprops);
   g.push = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(vk.device, "vkCmdPushDescriptorSetKHR"));
-  VkDescriptorSetLayoutBinding b[2]{};
+  // Binding 2: a second input, for the passes that read two images (SMAA's
+  // blending).
+  VkDescriptorSetLayoutBinding b[3]{};
   b[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
   b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+  b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   dci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-  dci.bindingCount = 2;
+  dci.bindingCount = 3;
   dci.pBindings = b;
   VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
   VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -352,26 +490,32 @@ uint32_t half_bits(float f) {  // IEEE half, for RCAS's packed constant
 }
 
 // One pass: `in` (its top-left w x h, of an image iw x ih, in GENERAL or
-// SHADER_READ_ONLY as `in_layout`) to `out` (dw x dh).
+// SHADER_READ_ONLY as `in_layout`) to `out` (dw x dh); `in2`, when given, is
+// binding 2 (in GENERAL).
 bool run(VkCommandBuffer cmd, const std::string &pass, VkImageView in, VkImageLayout in_layout, uint32_t w, uint32_t h,
-         uint32_t iw, uint32_t ih, Target &out, const Push &base) {
+         uint32_t iw, uint32_t ih, Target &out, const Push &base, VkImageView in2 = VK_NULL_HANDLE) {
   const VkPipeline p = pipeline(pass);
   if (!p) return false;
   if (out.fresh) {
     barrier(cmd, out.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     out.fresh = false;
-  } else {  // last frame's blit read it
-    barrier(cmd, out.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT,
-            VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  } else {  // last frame's blit or next pass read it
+    barrier(cmd, out.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
   }
-  VkDescriptorImageInfo ii[2] = {{g.linear, in, in_layout}, {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL}};
-  VkWriteDescriptorSet wr[2]{};
-  for (int i = 0; i < 2; i++) {
+  VkDescriptorImageInfo ii[3] = {{g.linear, in, in_layout},
+                                 {VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL},
+                                 {g.linear, in2, VK_IMAGE_LAYOUT_GENERAL}};
+  VkWriteDescriptorSet wr[3]{};
+  const uint32_t n = in2 ? 3 : 2;
+  for (uint32_t i = 0; i < n; i++) {
     wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr[i].dstBinding = uint32_t(i);
+    wr[i].dstBinding = i;
     wr[i].descriptorCount = 1;
-    wr[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wr[i].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     wr[i].pImageInfo = &ii[i];
   }
   Push pc = base;
@@ -382,7 +526,7 @@ bool run(VkCommandBuffer cmd, const std::string &pass, VkImageView in, VkImageLa
   pc.inv[0] = 1.0f / float(iw);
   pc.inv[1] = 1.0f / float(ih);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-  g.push(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.layout, 0, 2, wr);
+  g.push(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.layout, 0, n, wr);
   vkCmdPushConstants(cmd, g.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
   vkCmdDispatch(cmd, (out.w + 7) / 8, (out.h + 7) / 8, 1);
   // Written: next read by a pass or by the blit.
@@ -400,7 +544,7 @@ bool wanted(uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh) {
   const bool resize = sw != dw || sh != dh;
   const bool filter = resize && (s.upscaler == Upscaler::Fsr1 || s.upscaler == Upscaler::Lanczos ||
                                  s.upscaler == Upscaler::Bicubic);
-  return s.aa == PostAA::Fxaa || s.sharpening > 0.0f || filter;
+  return s.aa != PostAA::Off || s.sharpening > 0.0f || filter;
 }
 
 VkImage process(const display::VkContext &vk, VkCommandBuffer cmd, VkImage src, VkImageView view, uint32_t w,
@@ -432,6 +576,26 @@ VkImage process(const display::VkContext &vk, VkCommandBuffer cmd, VkImage src, 
     ch = cih = oh;
   };
   if (s.aa == PostAA::Fxaa) step("fxaa", g.tmp[0], w, h, zero);
+  if (s.aa == PostAA::Smaa) {
+    // Edges and weights from the frame, then the frame blended by them.
+    const VkImageView frame = cur;
+    static const bool split = std::getenv("UC2_SMAA_SPLIT") && *std::getenv("UC2_SMAA_SPLIT") == '1';
+    Push blend{};
+    blend.c[0][0] = split ? 1 : 0;
+    const VkImageLayout frame_layout = cur_layout;
+    ok = ensure(g.smaa[0], w, h) && ensure(g.smaa[1], w, h) && ensure(g.tmp[0], w, h) &&
+         run(cmd, "smaa_edges", frame, frame_layout, w, h, iw, ih, g.smaa[0], zero) &&
+         run(cmd, "smaa_weights", g.smaa[0].view, VK_IMAGE_LAYOUT_GENERAL, w, h, w, h, g.smaa[1], zero) &&
+         run(cmd, "smaa_blend", frame, frame_layout, w, h, iw, ih, g.tmp[0], blend, g.smaa[1].view);
+    if (ok) {
+      chain += " smaa";
+      cur = g.tmp[0].view;
+      cur_layout = VK_IMAGE_LAYOUT_GENERAL;
+      cur_img = g.tmp[0].img;
+      ciw = w;
+      cih = h;
+    }
+  }
   if (ok && (cw != dw || ch != dh)) {
     Push pc{};
     std::string pass = "bilinear";
