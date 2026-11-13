@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -24,6 +25,7 @@
 #include "gpu/display.h"
 #include "gpu/gfx_settings.h"
 #include "hle/registry.h"
+#include "log.h"
 
 using namespace uc2rt;
 
@@ -98,6 +100,20 @@ namespace {
 constexpr uint32_t kHudFlushRet = 0x00135302u, kAimFlushRet = 0x0009A173u, kMenuFlushRet = 0x00135340u;
 constexpr int kMaxQuads = 4096;
 constexpr float kTouch = 2.0f;  // pixels apart that still count as one widget
+// A full-screen overlay (the sniper scope's surround: panels around the lens,
+// each the screen's full height) is at least this tall. Moving it whole to
+// the middle left the screen's left part bare and laid its top and bottom
+// over its right panel; instead its edges stay on the screen's edges and the
+// rest moves to the middle, so its side panels stretch.
+constexpr float kOverlayHeight = 240.0f;
+
+void note_overlay() {
+  static bool once = false;
+  if (!once) {
+    once = true;
+    log("widescreen: a full-screen overlay stretched to the edges");
+  }
+}
 
 struct Quad {
   uint32_t v;  // guest address of its first vertex
@@ -133,6 +149,13 @@ void spread(Quad *q, int n, float extra) {
   }
   for (int i = 0; i < n; i++) {
     const int r = root(q, i);
+    if (bx0[r] <= 0.5f && by1[r] - by0[r] >= kOverlayHeight) {
+      // Part of a full-screen overlay on the left edge: that edge stays.
+      for (int k = 0; k < 4; k++)
+        if (F32(q[i].v + k * 24) > 0.5f) F32(q[i].v + k * 24) += extra * 0.5f;
+      note_overlay();
+      continue;
+    }
     const float cx = (bx0[r] + bx1[r]) * 0.5f;
     float dx;
     if (bx1[r] - bx0[r] > 400.0f)
@@ -166,6 +189,33 @@ UC2_HLE(CanvasFlush) {
   if (n <= 0 || !arr) return;
   const float c2s = F32(util + 0x60);
   const float wide_w = canvas_width();
+  // UC2_CANVAS_LOG=1: the big quads (200+ pixels tall) of a flush, as the
+  // game laid them out, every 2 s per caller.
+  static const bool canvas_log = std::getenv("UC2_CANVAS_LOG") != nullptr;
+  if (canvas_log) {
+    static int64_t last_ms[4] = {0, 0, 0, 0};
+    const int slot = ret == kHudFlushRet ? 0 : ret == kAimFlushRet ? 1 : ret == kMenuFlushRet ? 2 : 3;
+    const int64_t now = now_ms();
+    if (now - last_ms[slot] > 2000) {
+      last_ms[slot] = now;
+      for (int32_t e = 0; e < n; e++) {
+        const uint32_t en = arr + e * 64, v = M32(en + 0xC);
+        const int32_t nv = int32_t(M32(en + 0x10));
+        for (int32_t i = 0; v && i + 4 <= nv; i += 4) {
+          float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+          for (int k = 0; k < 4; k++) {
+            x0 = std::min(x0, F32(v + (i + k) * 24));
+            x1 = std::max(x1, F32(v + (i + k) * 24));
+            y0 = std::min(y0, F32(v + (i + k) * 24 + 4));
+            y1 = std::max(y1, F32(v + (i + k) * 24 + 4));
+          }
+          if (y1 - y0 >= 200.0f)
+            log("canvas: flush from 0x%06x batch %d/%d (type %u, %d verts) quad %d: x %.1f-%.1f y %.1f-%.1f", ret, e,
+                n, M32(en), nv, i / 4, x0, x1, y0, y1);
+        }
+      }
+    }
+  }
   if (widened() && c2s > 0.0f && std::fabs(2.0f / c2s - wide_w) < 1.0f) {
     const int64_t now = now_ms();
     if (ret == kMenuFlushRet)
@@ -204,7 +254,14 @@ UC2_HLE(CanvasFlush) {
           q.y0 = std::min(q.y0, F32(v + (i + k) * 24 + 4));
           q.y1 = std::max(q.y1, F32(v + (i + k) * 24 + 4));
         }
-        if (q.x1 > 640.5f) continue;  // full width: done above
+        if (q.x1 > 640.5f) {  // on the right edge: stretched to the new one above
+          // A full-screen overlay's right panel: its inner side follows the
+          // middle (the left panel's is moved in spread()).
+          if (q.y1 - q.y0 >= kOverlayHeight && q.x0 > 0.5f)
+            for (int32_t k = 0; k < 4; k++)
+              if (x(i + k) < wide_w - 0.5f) x(i + k) += half;
+          continue;
+        }
         q.up = nq++;
       }
     }

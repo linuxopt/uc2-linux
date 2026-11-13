@@ -39,3 +39,16 @@ guest thread with the code addresses on its stack (`waits:` lines). The same
 dump runs once by itself when the GPU gets almost no work for 10 s, as in a
 hang behind a black screen (seen once: after winning a ladder match, the next
 map's load stopped after `Core.int`, before `Avaris.ini`).
+
+## The sniper scope's surround
+
+Zoomed with the sniper rifle, the area around the lens is a full-screen
+overlay of panels (left, right, top, bottom, the lens), drawn with the match
+HUD. Widened, the right panel was stretched to the new right edge, while the
+rest, being one widget wider than 400 pixels, was moved to the middle whole:
+the screen's left 1/8 stayed bare and the top and bottom panels lay over the
+right one. Panels at least 240 pixels tall that touch a screen edge are now
+an overlay: their edge stays on the screen's edge and everything else moves
+to the middle, so the side panels stretch and the lens stays centred.
+`UC2_CANVAS_LOG=1` logs the big quads of each flush, as the game laid them
+out.
