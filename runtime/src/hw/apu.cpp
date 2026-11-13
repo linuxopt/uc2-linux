@@ -604,6 +604,11 @@ void before_interrupt() {
 }
 
 bool idle_reports() { return g_idle_reports; }
+uint32_t vector() { return VECTOR; }
+bool trap_pending() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  return g_trapped;
+}
 
 void tick() {
   if (M32(EP_HEARTBEAT) != EP_ALIVE) M32(EP_HEARTBEAT) = EP_ALIVE;

@@ -248,6 +248,13 @@ UC2RT_API void raise_interrupt(uint32_t vector);
 // model latches state the routine reads, as hardware does when it asserts
 // the line.
 UC2RT_API void set_interrupt_prologue(uint32_t vector, void (*fn)());
+// Runs `vector`'s prologue and service routine right here, on the calling
+// guest thread (which holds the CPU token) at the interrupt's IRQL, as an
+// interrupt taken in the middle of that thread's code would. For a guest
+// that spins at DISPATCH_LEVEL waiting for something only an interrupt
+// delivers (the DPC thread can't run until it stops). False if nothing is
+// connected to the vector.
+UC2RT_API bool service_interrupt_here(GuestContext &c, uint32_t vector);
 
 // ---- Interrupt objects (objects.cpp) ----------------------------------------------
 

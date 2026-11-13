@@ -2,6 +2,8 @@
 #include "cpu/time.h"
 #include "hle/registry.h"
 #include "hw/apu.h"
+#include "kernel/objects.h"
+#include "log.h"
 #include "hw/mmio.h"
 
 using namespace uc2rt;
@@ -30,15 +32,39 @@ UC2_HLE(DspCommandMailbox) {
 // slower the longer it ran. The recorded time is moved back past the
 // timeout, so the first poll takes DirectSound's own forced path.
 UC2_HLE(DsoundStopWait) {
-  // With idle-voice reports (hw/apu.cpp) the hardware answers the wait as the
-  // console does, and forcing the stop could free a voice whose report is
-  // pending.
-  if (hw::apu::idle_reports()) return;
   const uint32_t voice = c.r[ECX];
   if (voice < 0x80000000u || voice >= 0x84000000u) return;  // kernel window only
-  const uint16_t flags = M16(voice + 0x12);
-  if ((flags & 0x8001) != 0x8001) return;  // not a pending stop waiting on the timeout
-  constexpr int64_t kTimeout = 5000000;    // 0.5 s in 100 ns units (0x2fbcc1)
+  auto pending = [voice] { return (M16(voice + 0x12) & 0x8001) == 0x8001; };
+  if (!pending()) return;  // not a pending stop waiting on the timeout
+  static uint64_t answered = 0, forced = 0;
+  if (hw::apu::idle_reports()) {
+    // The idle report comes with the APU's interrupt. On the console that
+    // interrupt breaks into this spin; here the caller runs at
+    // DISPATCH_LEVEL and holds the CPU token, so the DPC thread can't
+    // deliver it and every stop cost the full 0.5 s (a frozen frame). The
+    // interrupt is taken right here instead, as often as it takes for the
+    // voice processor to report this voice (one idle voice per interrupt).
+    for (int i = 0; i < 32 && pending(); i++) {
+      if (!kernel::service_interrupt_here(c, hw::apu::vector())) break;
+      if (!pending()) break;
+      if (!hw::apu::trap_pending() && i >= 3) {
+        // Nothing left to report: one more pass lets a stop queued behind
+        // the last report reach the voice processor.
+        kernel::service_interrupt_here(c, hw::apu::vector());
+        break;
+      }
+    }
+    if (!pending()) {
+      if (++answered % 100 == 1)
+        log("dsound: stopped voices answered at once: %llu (forced %llu)", (unsigned long long)answered,
+            (unsigned long long)forced);
+      return;
+    }
+  }
+  // DirectSound's own forced stop, now rather than after 0.5 s.
+  if (++forced % 20 == 1)
+    log("dsound: stopped voices forced: %llu (answered %llu)", (unsigned long long)forced, (unsigned long long)answered);
+  constexpr int64_t kTimeout = 5000000;  // 0.5 s in 100 ns units (0x2fbcc1)
   M64(voice + 0x78) = uint64_t(clock::system_time() - kTimeout - 1);
 }
 

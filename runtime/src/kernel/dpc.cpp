@@ -258,6 +258,18 @@ bool dpc_pending() { return g_work.load(std::memory_order_relaxed); }
 
 void set_interrupt_prologue(uint32_t vector, void (*fn)()) { g_prologues[vector & 0xFF] = fn; }
 
+bool service_interrupt_here(GuestContext &c, uint32_t vector) {
+  const uint32_t intr = interrupt_for_vector(vector);
+  if (!intr || !M8(intr + kintr::Connected)) return false;
+  if (auto *pro = g_prologues[vector & 0xFF].load()) pro();
+  g_isr_runs[vector & 0xFF]++;
+  const uint8_t old = set_irql(c, M8(intr + kintr::Irql));
+  call_guest(c, M32(intr + kintr::ServiceRoutine), {intr, M32(intr + kintr::ServiceContext)});
+  M32(intr + kintr::ServiceCount) = M32(intr + kintr::ServiceCount) + 1;
+  set_irql(c, old);
+  return true;
+}
+
 void raise_interrupt(uint32_t vector) {
   ensure_threads();
   std::lock_guard<std::mutex> lk(dispatcher_lock());

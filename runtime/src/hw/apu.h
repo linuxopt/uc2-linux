@@ -25,6 +25,10 @@ void before_interrupt();
 // False with UC2_APU_IDLE_TRAP=0 (DirectSound then frees voices only on its
 // forced-stop path).
 UC2RT_API bool idle_reports();
+// The APU's interrupt vector.
+UC2RT_API uint32_t vector();
+// Reports staged and not yet answered (FECTL still trapped).
+UC2RT_API bool trap_pending();
 
 // The hardware's self-acting behaviour (from hw::tick).
 void tick();

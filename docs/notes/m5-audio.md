@@ -73,6 +73,20 @@ Measured on a 7-minute scripted CTF-Aqueduct match: 5-23 voices playing
 second, no 10 ms dropout and no clipped sample. The menu music's packets hold
 new audio each time (checksums differ), 180 packets in 10 s.
 
+## Half-second freezes when a sound stopped
+
+A played session showed single frames of exactly 500 ms, a few a match.
+DirectSound's stop (0x2fc900) spins until the voice processor reports the
+voice idle, else forces the stop after 0.5 s. The report comes with the
+APU's interrupt, which on the console breaks into the spin; here the
+spinning thread runs at DISPATCH_LEVEL holding the CPU token, so the DPC
+thread could not deliver it until the timeout. The stop-wait hook now takes
+the interrupt in place (`kernel::service_interrupt_here`: the prologue and
+the service routine on the calling thread at the interrupt's IRQL) until the
+voice is reported, and falls back to DirectSound's own forced stop.
+Measured on an 8-minute scripted match: no frame of 500 ms (longest 56 ms),
+no forced stop.
+
 ## Full-screen movies
 
 The attract loop (and story cutscenes, through the same player) stalled on
