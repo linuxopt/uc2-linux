@@ -11,6 +11,7 @@
 #include "gpu/psh.h"
 #include "gpu/scaler.h"
 #include "gpu/ssao.h"
+#include "gpu/bloom.h"
 #include "gpu/texture.h"
 #include "gpu/vsh.h"
 
@@ -273,6 +274,20 @@ TEST_CASE("bump matrices, luminance and the eye vector reach the uniforms") {
   CHECK(u.bump_lum[2][1] == -0.5f);
   CHECK(u.eye[2] == 1.0f);
   CHECK(u.depth[0] == 1.0f);
+}
+
+TEST_CASE("the bloom passes compile") {
+  const std::pair<const char *, shaderc_shader_kind> passes[] = {{"down_first", shaderc_compute_shader},
+                                                                 {"down", shaderc_compute_shader},
+                                                                 {"up", shaderc_compute_shader},
+                                                                 {"composite_vs", shaderc_vertex_shader},
+                                                                 {"composite_fs", shaderc_fragment_shader}};
+  for (const auto &[pass, kind] : passes) {
+    std::string err;
+    const bool ok = compiles(bloom::glsl(pass), kind, &err);
+    INFO(pass << ": " << err);
+    CHECK(ok);
+  }
 }
 
 TEST_CASE("the ambient occlusion passes compile") {

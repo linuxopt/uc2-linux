@@ -132,6 +132,15 @@ ScrollView {
             section: "graphics"; key: "ssao_strength"; label: qsTr("Ambient occlusion strength")
             from: 0; to: 200; defaultValue: 100; suffix: "%"
         }
+        SettingSwitch {
+            section: "graphics"; key: "bloom"; label: qsTr("Bloom")
+            hint: qsTr("Torches, lights and glowing materials spill a soft glow onto what is around them. Highlights roll off softly instead of clipping. The HUD doesn't glow.")
+            defaultValue: true
+        }
+        SettingSlider {
+            section: "graphics"; key: "bloom_strength"; label: qsTr("Bloom strength")
+            from: 0; to: 200; defaultValue: 100; suffix: "%"
+        }
         SectionTitle { text: qsTr("Smoothness") }
         SettingSwitch {
             section: "graphics"; key: "shader_cache"; label: qsTr("Save compiled shaders")

@@ -16,6 +16,7 @@
 #include "gpu/gfx_settings.h"
 #include "gpu/psh.h"
 #include "gpu/render.h"
+#include "gpu/bloom.h"
 #include "gpu/ssao.h"
 #include "gpu/texpack.h"
 #include "gpu/texture.h"
@@ -121,7 +122,7 @@ struct R {
   // cleared, and whether this frame has had its occlusion.
   uint32_t scene_color = ~0u, scene_depth = ~0u, scene_draws = 0, scene_w = 0, scene_h = 0;
   bool ao_done = false;
-  uint64_t ao_frames = 0;
+  uint64_t ao_frames = 0, bloom_frames = 0;
   float max_aniso = 1.0f;
   // Visibility tests: an occlusion query around every draw made while the
   // pixel counter is on; the queries since the last CLEAR_REPORT_VALUE make
@@ -1429,7 +1430,8 @@ void skip(const char *why) {
 }
 }  // namespace
 
-// Ambient occlusion, once per frame, between the 3D scene and the HUD. A
+// Ambient occlusion and bloom, once per frame, between the 3D scene and the
+// HUD. A
 // match frame (UC2_GPU_DRAWLOG) draws the scene to the full-size surface
 // with a less-or-equal depth test, a few offscreen passes in between
 // (reflections: no depth buffer), then its glow: the scene shrunk into small
@@ -1439,13 +1441,13 @@ void skip(const char *why) {
 // keeps the scene's depth buffer, tests always (or not at all), and comes
 // after at least kSceneDraws draws that tested and wrote depth (since that
 // buffer was last cleared, so a sky zone drawn first doesn't count). Menus
-// have no such scene and get none. True when it ran (rendering ended: the
+// have no such scene and get neither. True when it ran (rendering ended: the
 // caller binds its targets again).
 constexpr uint32_t kSceneDraws = 16;
 constexpr uint32_t kDepthAlways = 0x207;
 
 void note_scene_draw(const KelvinState &s, const Surface &sf) {
-  if (!g.depth_sampled || !g.depth || !s.r(DEPTH_TEST_ENABLE) || !s.r(DEPTH_MASK)) return;
+  if (!g.depth || !s.r(DEPTH_TEST_ENABLE) || !s.r(DEPTH_MASK)) return;
   if (sf.aspect_w < 640 || sf.aspect_h < 448) return;  // offscreen passes (reflections, shadows)
   if (g.scene_color != g.color->offset || g.scene_depth != g.depth->offset) {
     g.scene_color = g.color->offset;
@@ -1476,20 +1478,28 @@ bool scene_over(const KelvinState &s, const Surface &sf, uint64_t vs, uint32_t c
         g.scene_draws);
   const bool always = !s.r(DEPTH_TEST_ENABLE) || s.r(DEPTH_FUNC) == kDepthAlways;
   if (g.ao_done || g.scene_draws < kSceneDraws || !always || !g.color || !g.depth ||
-      g.color->offset == g.scene_color || g.depth->offset != g.scene_depth || !ssao::wanted())
+      g.color->offset == g.scene_color || g.depth->offset != g.scene_depth)
     return false;
+  const bool ao = g.depth_sampled && ssao::wanted(), glow = bloom::wanted();
+  if (!ao && !glow) return false;
   g.ao_done = true;
   auto dt = g.depths.find(g.scene_depth);
   auto ct = g.colors.find(g.scene_color);
   if (dt == g.depths.end() || !dt->second.im.img || ct == g.colors.end() || !ct->second.im.img) return false;
   Target &d = dt->second, &c = ct->second;
   end_rendering();
-  transition(g.cmd, d.im, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   transition(g.cmd, c.im, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
   const uint32_t w = g.scene_w, h = g.scene_h;
-  if (ssao::apply(*g.vk, g.cmd, d.im.view, c.im.view, w, h) && g.ao_frames++ == 0)
-    log("gpu: ambient occlusion on the scene at 0x%08x (%ux%u), after %u scene draws", g.scene_color, w, h,
-        g.scene_draws);
+  if (ao) {
+    transition(g.cmd, d.im, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    if (ssao::apply(*g.vk, g.cmd, d.im.view, c.im.view, w, h) && g.ao_frames++ == 0)
+      log("gpu: ambient occlusion on the scene at 0x%08x (%ux%u), after %u scene draws", g.scene_color, w, h,
+          g.scene_draws);
+  }
+  // Bloom after the occlusion (shaded corners don't glow), before the
+  // game's own glow and the HUD.
+  if (glow && bloom::apply(*g.vk, g.cmd, c.im.img, c.im.view, w, h) && g.bloom_frames++ == 0)
+    log("gpu: bloom on the scene at 0x%08x (%ux%u)", g.scene_color, w, h);
   g.rendering_target_dirty = true;
   return true;
 }

@@ -3,7 +3,8 @@
 // UC2_RES_SCALE (internal_scale), UC2_UPSCALER, UC2_SHARPEN (0-100),
 // UC2_AA (UC2_SMAA_SPLIT=1: SMAA on the right half only), UC2_SHADER_CACHE
 // (0 turns the cache off), UC2_ASPECT, UC2_SKIP_BOOT_WAITS (0 keeps them),
-// UC2_SSAO (0 or 1), UC2_SSAO_RADIUS, UC2_SSAO_STRENGTH.
+// UC2_SSAO (0 or 1), UC2_SSAO_RADIUS, UC2_SSAO_STRENGTH, UC2_BLOOM (0 or 1),
+// UC2_BLOOM_STRENGTH (0-200), UC2_BLOOM_THRESHOLD (0-100).
 #pragma once
 #include <string>
 
@@ -28,6 +29,9 @@ struct GfxSettings {
   // strength 0-2.
   bool ssao = true;
   float ssao_radius = 80.0f, ssao_strength = 1.0f;
+  // Bloom (gpu/bloom.h): strength 0-2, threshold (linear brightness 0-1).
+  bool bloom = true;
+  float bloom_strength = 1.0f, bloom_threshold = 0.6f;
   // Texture dumps and HD texture packs (gpu/texpack.h).
   bool texture_packs = true, texture_dump = false;
   // 3D view and picture shape: auto (the window's), 4:3, 16:9, 16:10, 21:9,
