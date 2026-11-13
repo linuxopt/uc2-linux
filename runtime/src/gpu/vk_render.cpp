@@ -15,6 +15,7 @@
 #include "gpu/gfx_settings.h"
 #include "gpu/psh.h"
 #include "gpu/render.h"
+#include "gpu/texpack.h"
 #include "gpu/texture.h"
 #include "gpu/vsh.h"
 #include <uc2rt/guest.h>
@@ -57,6 +58,13 @@ struct Tex {
   Image im;
   uint64_t content = 0;
   uint64_t checked_frame = ~0ull;
+  // Texture packs (gpu/texpack.h): the id of the contents uploaded, whether
+  // the image is the pack's replacement or one is still loading, and how
+  // often the contents changed (textures rewritten all the time, such as
+  // movies, are not dumped).
+  uint64_t id = 0;
+  bool replaced = false, pending = false;
+  uint32_t changes = 0;
 };
 
 struct Buffer {
@@ -802,22 +810,7 @@ void preload_pipelines() {
 
 // Content check for textures, every frame they are used: four independent
 // lanes so the multiplies overlap.
-uint64_t hash_memory(const uint8_t *p, size_t n) {
-  constexpr uint64_t K = 0xFF51AFD7ED558CCDull;
-  uint64_t h[4] = {0x9E3779B97F4A7C15ull ^ n, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull};
-  size_t i = 0;
-  for (; i + 32 <= n; i += 32) {
-    uint64_t v[4];
-    std::memcpy(v, p + i, 32);
-    for (int l = 0; l < 4; l++) {
-      h[l] = (h[l] ^ v[l]) * K;
-      h[l] ^= h[l] >> 32;
-    }
-  }
-  uint64_t r = h[0] ^ (h[1] * 3) ^ (h[2] * 5) ^ (h[3] * 7);
-  for (; i < n; i++) r = (r ^ p[i]) * 0x100000001B3ull;
-  return r;
-}
+uint64_t hash_memory(const uint8_t *p, size_t n) { return texpack::content_hash(p, n); }
 
 VkFormat vk_format(texture::Out o) {
   switch (o) {
@@ -826,6 +819,49 @@ VkFormat vk_format(texture::Out o) {
     case texture::Out::BC3: return VK_FORMAT_BC3_UNORM_BLOCK;
     default: return VK_FORMAT_B8G8R8A8_UNORM;
   }
+}
+
+// A new image from decoded levels (faces of a cube one after the other, each
+// with its levels), uploaded on the upload command buffer.
+bool upload_image(Image *im, texture::Out out, uint32_t w, uint32_t h, uint32_t levels,
+                  const std::vector<uint8_t> &data, const std::vector<size_t> &offs, bool cube, uint32_t depth) {
+  if (out != texture::Out::BGRA8 && !g.vk->bc) return false;
+  VkDeviceSize off;
+  uint8_t *dst = frame_alloc(g.staging, data.size(), 16, &off);
+  if (!dst) {
+    warn_once("texture staging buffer full this frame");
+    return false;
+  }
+  if (!make_image(im, vk_format(out), w, h, levels, cube,
+                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, depth))
+    return false;
+  std::memcpy(dst, data.data(), data.size());
+  transition(g.upload, *im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  std::vector<VkBufferImageCopy> copies;
+  const uint32_t faces = cube ? 6 : 1;
+  for (uint32_t f = 0, i = 0; f < faces; f++)
+    for (uint32_t l = 0; l < levels && i < offs.size(); l++, i++) {
+      VkBufferImageCopy c{};
+      c.bufferOffset = off + offs[i];
+      c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1};
+      c.imageExtent = {std::max(1u, w >> l), std::max(1u, h >> l), std::max(1u, depth >> l)};
+      copies.push_back(c);
+    }
+  vkCmdCopyBufferToImage(g.upload, g.staging.buf, im->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         uint32_t(copies.size()), copies.data());
+  transition(g.upload, *im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  return true;
+}
+
+// A texture's id for dumps and packs (texpack.h): its contents, format, size
+// and levels, and an I8 texture's palette.
+uint64_t texture_id(const texture::Desc &d, uint64_t content) {
+  uint64_t pal = 0;
+  if (d.palette_len) {
+    const uint32_t a = d.palette & 0x0FFFFFFFu;
+    if (a + uint64_t(d.palette_len) * 4 <= (128u << 20)) pal = hash_memory(uc2_mem + mem::KERNEL_WINDOW + a, d.palette_len * 4);
+  }
+  return texpack::texture_id(d, content, pal);
 }
 
 // The image for texture stage `stage`, uploading it when its memory changed.
@@ -887,12 +923,28 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   if ((d.offset & 0x0FFFFFFFu) + uint64_t(size) > (128u << 20)) return nullptr;
   const uint64_t content = hash_memory(src, size);
   t.checked_frame = g.frame;
-  if (t.im.img && t.content == content) return &t.im;
+  if (t.im.img && t.content == content) {
+    if (t.pending) {  // the pack's replacement may be ready now
+      if (const texpack::Replacement *r = texpack::find(t.id)) {
+        Image old = t.im;
+        if (upload_image(&t.im, r->out, r->w, r->h, r->levels, r->data, r->level_off, false, 1)) {
+          g.garbage[g.frame & 1].push_back(old);
+          t.replaced = true;
+          t.pending = false;
+        } else {
+          t.im = old;  // staging full this frame: again next frame
+        }
+      }
+    }
+    return &t.im;
+  }
+  if (t.im.img) t.changes++;
   std::vector<uint8_t> data;
   std::vector<size_t> offs;
   if (!texture::decode(d, &data, &offs)) return nullptr;
   if (t.im.img) g.garbage[g.frame & 1].push_back(t.im);
   t.im = Image{};
+  t.replaced = t.pending = false;
   {  // UC2_GPU_TEX_STATS: how many texels the textures the game uses have
     static const bool stats = std::getenv("UC2_GPU_TEX_STATS") != nullptr;
     static uint64_t n = 0, texels = 0, big = 0;
@@ -905,33 +957,25 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
             double(texels) / 1e6, (unsigned long long)big);
     }
   }
-  if (!make_image(&t.im, vk_format(d.out), d.width, d.height, d.levels, d.cube,
-                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, d.depth)) {
+  t.content = content;
+  if (texpack::eligible(d) && (texpack::packs_on() || texpack::dumping())) {
+    t.id = texture_id(d, content);
+    if (t.changes < 2) texpack::dump(t.id, d, data, offs);
+    if (const texpack::Replacement *r = texpack::find(t.id)) {
+      if (upload_image(&t.im, r->out, r->w, r->h, r->levels, r->data, r->level_off, false, 1)) {
+        t.replaced = true;
+        return &t.im;
+      }
+      t.im = Image{};
+      t.pending = true;  // the original for now; the replacement next frame
+    } else {
+      t.pending = texpack::has(t.id);
+    }
+  }
+  if (!upload_image(&t.im, d.out, d.width, d.height, d.levels, data, offs, d.cube, d.depth)) {
     t.im = Image{};
     return nullptr;
   }
-  t.content = content;
-  VkDeviceSize off;
-  uint8_t *dst = frame_alloc(g.staging, data.size(), 16, &off);
-  if (!dst) {
-    warn_once("texture staging buffer full this frame");
-    return nullptr;
-  }
-  std::memcpy(dst, data.data(), data.size());
-  transition(g.upload, t.im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  std::vector<VkBufferImageCopy> copies;
-  const uint32_t faces = d.cube ? 6 : 1;
-  for (uint32_t f = 0, i = 0; f < faces; f++)
-    for (uint32_t l = 0; l < d.levels; l++, i++) {
-      VkBufferImageCopy c{};
-      c.bufferOffset = off + offs[i];
-      c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1};
-      c.imageExtent = {std::max(1u, d.width >> l), std::max(1u, d.height >> l), std::max(1u, d.depth >> l)};
-      copies.push_back(c);
-    }
-  vkCmdCopyBufferToImage(g.upload, g.staging.buf, t.im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                         uint32_t(copies.size()), copies.data());
-  transition(g.upload, t.im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   return &t.im;
 }
 

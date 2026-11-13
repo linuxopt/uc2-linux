@@ -68,7 +68,7 @@ set(UC2RT_SOURCES
     src/kernel/mm.cpp src/kernel/rtl.cpp src/kernel/hal.cpp src/kernel/xc_crypto.cpp src/boot.cpp src/hw/mmio.cpp src/hw/apu.cpp src/hw/ac97.cpp src/hle/registry.cpp
   src/hle/movies.cpp src/hle/xapi.cpp src/hle/dsound.cpp src/hle/xinput.cpp src/hle/widescreen.cpp src/input/input.cpp
     src/gpu/display.cpp src/gpu/pfifo.cpp src/gpu/kelvin.cpp src/gpu/vsh.cpp src/gpu/psh.cpp
-    src/gpu/texture.cpp src/gpu/vk_render.cpp src/gpu/gfx_settings.cpp src/gpu/scaler.cpp)
+    src/gpu/texture.cpp src/gpu/texpack.cpp src/gpu/vk_render.cpp src/gpu/gfx_settings.cpp src/gpu/scaler.cpp)
 set(UC2RT_SOURCES_ABS "")
 foreach(f ${UC2RT_SOURCES})
   list(APPEND UC2RT_SOURCES_ABS ${CMAKE_CURRENT_SOURCE_DIR}/${f})

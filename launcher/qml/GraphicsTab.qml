@@ -132,12 +132,12 @@ ScrollView {
         SectionTitle { text: qsTr("Texture packs") }
         SettingSwitch {
             section: "graphics"; key: "texture_packs"; label: qsTr("Load HD texture packs")
-            hint: qsTr("From ~/.local/share/uc2-native/override/textures/.")
+            hint: qsTr("Replacement textures (<id>.dds) from ~/.local/share/uc2-native/override/textures/. scripts/build-texture-pack.py makes them from your copy of the game with Real-ESRGAN.")
             defaultValue: true
         }
         SettingSwitch {
             section: "graphics"; key: "texture_dump"; label: qsTr("Dump textures")
-            hint: qsTr("Writes every texture the game loads, for making texture packs.")
+            hint: qsTr("Writes every texture the game uses to ~/.local/share/uc2-native/dump/textures/ (<id>.tga), for making texture packs. uc2-run --dump-textures writes all of the disc's textures at once.")
         }
 
         SectionTitle { text: qsTr("Post-processing") }

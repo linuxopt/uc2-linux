@@ -24,6 +24,7 @@
 #include "fs/vfs.h"
 #include "game.h"
 #include "gpu/display.h"
+#include "gpu/texpack.h"
 #include "hw/mmio.h"
 #include "kernel/dispatch.h"
 #include "mem/guest_memory.h"
@@ -249,6 +250,11 @@ int run(const Options &o) {
   kernel::init_thunks(xbe);
   fs::init(disc, config().data_dir);
   fs::prepare_disc_overrides(disc, config().data_dir);
+  if (config().dump_textures) {
+    const size_t n = gpu::texpack::dump_disc(disc);
+    std::printf("%zu textures written to %s/dump/textures\n", n, config().data_dir.c_str());
+    std::exit(0);
+  }
   hw::init();
   profiler::start();
   {  // SIGUSR1 (kill -USR1 <pid>): log what every guest thread waits on.

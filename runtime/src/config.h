@@ -18,6 +18,9 @@ struct Config {
   // --stop-at display-mode: end the run (exit 0) at the guest's first
   // AvSetDisplayMode, the M2 milestone.
   bool stop_at_display_mode = false;
+  // --dump-textures: write every texture on the disc to <data>/dump/textures
+  // (gpu/texpack.h) and exit.
+  bool dump_textures = false;
 };
 
 // The single instance; the default data_dir is computed on first use.

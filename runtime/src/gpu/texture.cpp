@@ -220,13 +220,36 @@ uint32_t source_size(const Desc &d) {
 }
 
 bool decode(const Desc &d, std::vector<uint8_t> *out, std::vector<size_t> *level_off) {
-  const Fmt f = fmt_of(d.format);
-  const uint32_t total = source_size(d);
-  const uint8_t *src = guest(d.offset, total);
+  const uint8_t *src = guest(d.offset, source_size(d));
   if (!src) return false;
+  const uint8_t *pal = nullptr;
+  if (fmt_of(d.format).kind == K_I8 && !(pal = guest(d.palette, d.palette_len * 4))) return false;
+  return decode_bytes(d, src, pal, out, level_off);
+}
+
+bool describe_format(uint32_t format, Desc *d) {
+  *d = Desc{};
+  d->format = (format >> 8) & 0xFF;
+  const Fmt f = fmt_of(d->format);
+  if (f.kind == K_NONE || (!f.swizzled && f.kind != K_DXT1 && f.kind != K_DXT3 && f.kind != K_DXT5)) return false;
+  d->cube = (format >> 2) & 1;
+  if (((format >> 4) & 0xF) != 2) return false;  // 2D (and cube) only
+  d->swizzled = f.swizzled;
+  d->width = 1u << ((format >> 20) & 0xF);
+  d->height = 1u << ((format >> 24) & 0xF);
+  d->levels = std::max(1u, (format >> 16) & 0xF);
+  d->levels = std::min(d->levels, std::max(log2u(d->width), log2u(d->height)) + 1);
+  if (d->width > 4096 || d->height > 4096) return false;
+  d->out = f.kind == K_DXT1 ? Out::BC1 : f.kind == K_DXT3 ? Out::BC2 : f.kind == K_DXT5 ? Out::BC3 : Out::BGRA8;
+  if (f.kind == K_I8) d->palette_len = 256;
+  return true;
+}
+
+bool decode_bytes(const Desc &d, const uint8_t *src, const uint8_t *pal, std::vector<uint8_t> *out,
+                  std::vector<size_t> *level_off) {
+  const Fmt f = fmt_of(d.format);
   uint8_t palette[256 * 4] = {};
   if (f.kind == K_I8) {
-    const uint8_t *pal = guest(d.palette, d.palette_len * 4);
     if (!pal) return false;
     std::memcpy(palette, pal, d.palette_len * 4);
   }

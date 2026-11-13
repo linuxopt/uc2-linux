@@ -40,6 +40,8 @@ GfxSettings load() {
   s.anisotropy = float(gr["anisotropy"].value_or(16.0));
   s.lod_bias = float(gr["lod_bias"].value_or(0.0));
   s.shader_cache = gr["shader_cache"].value_or(true);
+  s.texture_packs = gr["texture_packs"].value_or(true);
+  s.texture_dump = gr["texture_dump"].value_or(false);
   s.aspect = gr["aspect"].value_or(std::string("auto"));
   if (const char *e = std::getenv("UC2_ASPECT")) s.aspect = e;
   s.skip_boot_waits = t["game"]["skip_boot_waits"].value_or(true);

@@ -15,8 +15,9 @@ namespace {
 void usage(std::FILE *f) {
   std::fprintf(f,
                "usage: uc2-run --iso PATH --game PATH [--data-dir DIR] [--stop-at display-mode] "
-               "[--info] [--log FILE]\n"
-               "  --info   print the game library's function count and ABI version, then exit\n");
+               "[--info] [--log FILE] [--dump-textures]\n"
+               "  --info   print the game library's function count and ABI version, then exit\n"
+               "  --dump-textures   write every texture on the disc to <data>/dump/textures, then exit\n");
 }
 
 struct Args {
@@ -43,6 +44,7 @@ int parse(int argc, char **argv, Args &a) {
     else if (!std::strcmp(s, "--stop-at")) ok = value(i, s, a.stop_at);
     else if (!std::strcmp(s, "--log")) ok = value(i, s, a.log);
     else if (!std::strcmp(s, "--info")) a.info = true;
+    else if (!std::strcmp(s, "--dump-textures")) uc2rt::config().dump_textures = true;
     else if (!std::strcmp(s, "--help") || !std::strcmp(s, "-h")) { usage(stdout); return -1; }
     else {
       std::fprintf(stderr, "uc2-run: unknown argument '%s'\n", s);

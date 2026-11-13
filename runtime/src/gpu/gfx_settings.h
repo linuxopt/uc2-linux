@@ -23,6 +23,8 @@ struct GfxSettings {
   float anisotropy = 16.0f;  // 1 = off
   float lod_bias = 0.0f;
   bool shader_cache = true;
+  // Texture dumps and HD texture packs (gpu/texpack.h).
+  bool texture_packs = true, texture_dump = false;
   // 3D view and picture shape: auto (the window's), 4:3, 16:9, 16:10, 21:9,
   // 32:9, stretch (the 4:3 picture stretched to the window).
   std::string aspect = "auto";
