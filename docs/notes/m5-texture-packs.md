@@ -19,7 +19,7 @@ are textures whose memory keeps changing (movies).
 - From the disc (`uc2-run --iso ... --game ... --dump-textures`): every
   texture in the disc's texture files (`XboxTextures/*.xpr`,
   `Textures/*.xpr`), in under a second, plus `names.txt` (id, file:name,
-  size). The files are XPR1: "XPR1", total size, header size, resource
+  size, NV2A colour format). The files are XPR1: "XPR1", total size, header size, resource
   count, then per resource the offsets (from byte 12) of its name and its
   D3D header (Common, Data from the end of the header, Lock, Format = the
   SET_TEXTURE_FORMAT word, Size). The ids match a run's: 212 of the 215
@@ -40,9 +40,19 @@ Real-ESRGAN (realesrgan-ncnn-vulkan, x4plus model, on the GPU): colour through
 the network with the texture's own opposite edges as padding (tiling textures
 stay seamless), alpha through Lanczos, capped at 2048 pixels, saved as DXT1 or
 DXT5 with mipmaps by ImageMagick. It skips textures already in the pack.
-Fully transparent texels are black in most of the game's textures (DXT1's
-transparent texel); upscaled as they were, the black spread past the alpha
-edge as dark blotches on walls, so their colour is first filled from the
-nearest visible texels (alpha bleeding).
+Lessons from black blotches on Aqueduct's mossy walls (UC2_TEXTURE_PACK_ONLY
+and UC2_TEXTURE_PACK_LOG narrowed it down):
+- Alpha is often not transparency: the bricks' alpha is a mask (0 over 17%
+  of the texture) and the wall's pixel shader is T0 * T1 * T2, alpha unused.
+- ImageMagick's own mipmaps weight colour by alpha, so where alpha is 0 the
+  smaller levels came out black: blotches at a distance, none up close. The
+  script now makes the mip chain itself, colour and alpha filtered apart.
+- The colour under a cut-out (alpha only 0 and 255) is DXT1's transparent
+  black; it is filled from the nearest visible texels before upscaling.
+  Other alpha leaves the colour alone.
+- Alpha is resized bilinearly, and DXT3 originals stay DXT3 (ImageMagick has
+  no DXT3 encoder: its DXT5 colour blocks get explicit 4-bit alpha).
+- Masks and weight maps (terrain TextureN, *alpha*, *mask*) skip the network:
+  it turns their gradients into hard-edged blobs.
 Nothing from the game is in the repository; each user makes the pack from
 their own disc.

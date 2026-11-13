@@ -317,7 +317,9 @@ void dump_xpr(const std::string &path, const std::vector<uint8_t> &b, XprStats *
     const uint64_t id = texture_id(d, content_hash(src, size), 0);
     std::string name;
     for (uint32_t k = name_off; k < header && b[k]; k++) name += char(b[k]);
-    if (names) std::fprintf(names, "%s %s:%s %ux%u\n", id_name(id).c_str(), path.c_str(), name.c_str(), d.width, d.height);
+    if (names)
+      std::fprintf(names, "%s %s:%s %ux%u 0x%02x\n", id_name(id).c_str(), path.c_str(), name.c_str(), d.width,
+                   d.height, d.format);
     const std::string out = dump_dir() + "/" + id_name(id) + ".tga";
     std::error_code ec;
     if (fs::exists(out, ec)) continue;
@@ -458,7 +460,16 @@ const Replacement *find(uint64_t id) {
   start_locked(s);
   if (!s.available.count(id)) return nullptr;
   auto it = s.loaded.find(id);
-  if (it != s.loaded.end()) return it->second.get();
+  if (it != s.loaded.end()) {
+    // UC2_TEXTURE_PACK_ONLY=opaque|alpha (diagnostics): only DXT1 or only
+    // other replacements.
+    static const char *only = std::getenv("UC2_TEXTURE_PACK_ONLY");
+    if (only && it->second) {
+      const bool opaque = it->second->out == texture::Out::BC1;
+      if ((!std::strcmp(only, "opaque") && !opaque) || (!std::strcmp(only, "alpha") && opaque)) return nullptr;
+    }
+    return it->second.get();
+  }
   if (s.requested.insert(id).second) {
     s.loads.push_back(id);
     s.cv.notify_one();

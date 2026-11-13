@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "gpu/display.h"
@@ -864,6 +865,10 @@ uint64_t texture_id(const texture::Desc &d, uint64_t content) {
   return texpack::texture_id(d, content, pal);
 }
 
+// The pack replacement each texture stage was given by the last texture_for
+// (0: none), for UC2_TEXTURE_PACK_LOG.
+uint64_t g_stage_rep[4];
+
 // The image for texture stage `stage`, uploading it when its memory changed.
 // `sign`: the signed channels uploaded biased (none for a rendered surface).
 // `cover`: the part of the image the texture covers (a rendered surface's
@@ -873,6 +878,7 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   texture::Desc d;
   *sign = 0;
   cover[0] = cover[1] = 1.0f;
+  if (stage < 4) g_stage_rep[stage] = 0;
   if (!texture::describe(s, stage, &d)) return nullptr;
   *w = d.width;
   *h = d.height;
@@ -924,6 +930,13 @@ const Image *texture_for(const KelvinState &s, unsigned stage, psh::TexKind *kin
   const uint64_t content = hash_memory(src, size);
   t.checked_frame = g.frame;
   if (t.im.img && t.content == content) {
+    struct Note {
+      Tex &t;
+      unsigned stage;
+      ~Note() {
+        if (stage < 4 && t.replaced) g_stage_rep[stage] = t.id;
+      }
+    } note{t, stage};
     if (t.pending) {  // the pack's replacement may be ready now
       if (const texpack::Replacement *r = texpack::find(t.id)) {
         Image old = t.im;
@@ -1454,6 +1467,21 @@ void draw(const KelvinState &s) {
   float cover[4][2];
   const Image *tex[4] = {};
   for (unsigned i = 0; i < 4; i++) tex[i] = texture_for(s, i, &kinds[i], &tw[i], &th[i], &sign[i], cover[i]);
+  {  // UC2_TEXTURE_PACK_LOG=1: how the game draws with each replaced texture, once.
+    static const bool pl = std::getenv("UC2_TEXTURE_PACK_LOG") != nullptr;
+    static std::unordered_set<uint64_t> &seen = *new std::unordered_set<uint64_t>;
+    if (pl)
+      for (unsigned i = 0; i < 4; i++)
+        if (g_stage_rep[i] &&
+            seen.insert(g_stage_rep[i] ^ (uint64_t(s.r(ALPHA_TEST_ENABLE) ? 1 + (s.r(ALPHA_REF) & 0xFF) : 0) << 52) ^
+                        (uint64_t(s.r(BLEND_ENABLE) ? s.r(BLEND_DFACTOR) & 0xFFFF : 0) << 36))
+                .second)
+          log("texpack: %s on stage %u: alpha test %u func 0x%x ref %u, blend %u (0x%x, 0x%x), combiners 0x%x, "
+              "stage program 0x%x",
+              texpack::id_name(g_stage_rep[i]).c_str(), i, s.r(ALPHA_TEST_ENABLE), s.r(ALPHA_FUNC),
+              s.r(ALPHA_REF) & 0xFF, s.r(BLEND_ENABLE), s.r(BLEND_SFACTOR), s.r(BLEND_DFACTOR),
+              s.r(0x1e60), s.r(0x1e70));
+  }
   for (unsigned i = 0; i < 4; i++)
     if (!tex[i]) kinds[i] = psh::TexKind::None;
   if (!bind_targets(s, sf)) {
