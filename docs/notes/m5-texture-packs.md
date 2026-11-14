@@ -54,5 +54,19 @@ and UC2_TEXTURE_PACK_LOG narrowed it down):
   no DXT3 encoder: its DXT5 colour blocks get explicit 4-bit alpha).
 - Masks and weight maps (terrain TextureN, *alpha*, *mask*) skip the network:
   it turns their gradients into hard-edged blobs.
+Lesson from Judgment's terrain drawing solid black:
+- Its terrain blends layers by weight maps (TextureN). Texture3 keeps the
+  weights in the colour channels and has alpha 0 everywhere.
+- Pillow resizes RGBA images premultiplied, so wherever alpha is 0 the
+  colour came out 0. The replacement held no weights at all, and the
+  terrain lost every layer.
+- Masks and weight maps are now resized colour and alpha apart.
+- 134 replacements had colour under alpha 0 and were rebuilt: the terrain
+  weight maps of every multi-layer terrain, most characters' team-colour
+  masks, and some effect and HUD masks.
+- A pack built before this fix has to have those rebuilt. Delete the
+  replacements of the TextureN / *mask* / *alpha* textures and run the
+  script again; it only redoes what is missing, and these skip
+  Real-ESRGAN.
 Nothing from the game is in the repository; each user makes the pack from
 their own disc.

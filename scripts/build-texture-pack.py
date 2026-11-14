@@ -178,8 +178,13 @@ def main():
             alpha = alpha if alpha.getextrema() != (255, 255) else None
             if DATA_NAME.search(name):
                 # A mask or weight map, not a picture: resized smoothly (the
-                # network turns soft gradients into hard-edged blobs).
-                meta[tid] = (w, h, 0, alpha, fmt, im.resize((w * a.scale, h * a.scale), Image.BICUBIC))
+                # network turns soft gradients into hard-edged blobs). Colour
+                # on its own: Pillow resizes RGBA premultiplied, which wipes
+                # the colour wherever alpha is 0, and terrain weight maps keep
+                # their weights in the colour with alpha 0 (Judgment's
+                # Texture3: the whole terrain went black).
+                rgb = im.convert("RGB").resize((w * a.scale, h * a.scale), Image.BICUBIC)
+                meta[tid] = (w, h, 0, alpha, fmt, rgb)
                 continue
             p = max(4, min(w, h) // 8)
             rgb = bleed(im)
@@ -190,13 +195,15 @@ def main():
             pad.save(os.path.join(src_dir, tid + ".png"))
             meta[tid] = (w, h, p, alpha, fmt, None)
 
-        # 2. Real-ESRGAN over the whole folder (on the GPU, through Vulkan).
-        models = os.path.join(os.path.dirname(os.path.abspath(a.esrgan)), "models")
-        cmd = [a.esrgan, "-i", src_dir, "-o", up_dir, "-n", a.model, "-s", str(a.scale), "-f", "png", "-m", models]
-        print("upscaling:", " ".join(cmd), flush=True)
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        if r.returncode != 0:
-            sys.exit("Real-ESRGAN failed:\n" + r.stderr[-2000:])
+        # 2. Real-ESRGAN over the whole folder (on the GPU, through Vulkan),
+        # when there is anything for it.
+        if os.listdir(src_dir):
+            models = os.path.join(os.path.dirname(os.path.abspath(a.esrgan)), "models")
+            cmd = [a.esrgan, "-i", src_dir, "-o", up_dir, "-n", a.model, "-s", str(a.scale), "-f", "png", "-m", models]
+            print("upscaling:", " ".join(cmd), flush=True)
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if r.returncode != 0:
+                sys.exit("Real-ESRGAN failed:\n" + r.stderr[-2000:])
 
         # 3. Cut the padding off, add the alpha, cap the size, save as DDS.
         done = 0
