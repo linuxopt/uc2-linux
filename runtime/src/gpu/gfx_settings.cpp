@@ -67,7 +67,7 @@ GfxSettings load() {
   const auto di = t["display"];
   s.fps_limit = int(di["fps_limit"].value_or(int64_t(60)));
   s.vsync = di["vsync"].value_or(std::string("on"));
-  s.mode = di["mode"].value_or(std::string("borderless"));
+  s.mode = di["mode"].value_or(std::string("windowed"));
   if (const char *e = std::getenv("UC2_WINDOW_MODE")) s.mode = e;
   if (const char *e = std::getenv("UC2_FPS_LIMIT")) s.fps_limit = std::atoi(e);
   if (const char *e = std::getenv("UC2_VSYNC")) s.vsync = e;

@@ -105,8 +105,8 @@ Symptom: the frame rate read 60, but movement stuttered. The vblank log
   `VK_KHR_present_id` and `VK_KHR_present_wait`, with a thread that waits for
   each present in turn. On X11 with a compositor, a windowed present
   completes when the compositor has the frame, not at scan-out.
-- The launcher's `[display] mode` (borderless by default, fullscreen,
-  windowed) is now applied; `UC2_WINDOW_MODE` overrides it, and Alt+Enter or
+- The launcher's `[display] mode` (windowed by default, borderless,
+  fullscreen) is now applied; `UC2_WINDOW_MODE` overrides it, and Alt+Enter or
   F11 toggles it while playing. Fullscreen lets xfwm4 (and other compositors
   that unredirect fullscreen windows) get out of the way, a common source of
   judder for windowed Vulkan games.

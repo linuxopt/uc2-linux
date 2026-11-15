@@ -16,7 +16,8 @@ FetchContent_MakeAvailable(tomlplusplus)
 
 # Non-GUI logic shared by the app and the tests.
 add_library(uc2core STATIC src/GameIdentifier.h src/GameIdentifier.cpp src/Settings.h src/Settings.cpp
-    src/GpuInfo.h src/GpuInfo.cpp src/SaveManager.h src/SaveManager.cpp src/LobbyClient.h src/LobbyClient.cpp)
+    src/GpuInfo.h src/GpuInfo.cpp src/SaveManager.h src/SaveManager.cpp src/LobbyClient.h src/LobbyClient.cpp
+    src/GameRunner.h src/GameRunner.cpp)
 target_include_directories(uc2core PUBLIC src)
 target_link_libraries(uc2core PUBLIC Qt6::Core Qt6::Network PRIVATE tomlplusplus::tomlplusplus ${CMAKE_DL_LIBS})
 # The runtime ABI version, single-sourced from guest.h: the online build check
@@ -35,13 +36,13 @@ qt_add_qml_module(uc2-launcher
     QML_FILES qml/Main.qml qml/SetupPage.qml qml/MainPage.qml qml/Panel.qml qml/Placeholder.qml qml/Theme.qml
               qml/SectionTitle.qml qml/SettingCombo.qml qml/SettingSlider.qml qml/SettingSwitch.qml
               qml/KeyBinding.qml qml/GraphicsTab.qml qml/ControlsTab.qml qml/CheatsTab.qml qml/SavesTab.qml
-              qml/OnlineTab.qml qml/AccentButton.qml
+              qml/OnlineTab.qml qml/AccentButton.qml qml/PlayTab.qml
     RESOURCES assets/background-default.svg
 )
 target_link_libraries(uc2-launcher PRIVATE uc2core Qt6::Quick Qt6::QuickControls2)
 
 enable_testing()
-foreach(t gameidentifier settings savemanager lobbyclient)
+foreach(t gameidentifier settings savemanager lobbyclient gamerunner)
     qt_add_executable(tst_${t} tests/tst_${t}.cpp)
     target_link_libraries(tst_${t} PRIVATE uc2core Qt6::Test)
     add_test(NAME tst_${t} COMMAND tst_${t})

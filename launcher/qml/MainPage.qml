@@ -56,10 +56,9 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: bar.currentIndex
-                Placeholder {
+                PlayTab {
                     name: root.gameTitle !== "" ? root.gameTitle : qsTr("Play")
                     logo: root.logoSource
-                    subtitle: qsTr("Disc recognised and saved.\nThe game can't be played yet: the native runtime is still being built.")
                 }
                 GraphicsTab {}
                 Placeholder { name: qsTr("Gameplay") }

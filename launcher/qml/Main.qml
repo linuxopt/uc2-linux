@@ -38,6 +38,15 @@ ApplicationWindow {
 
     readonly property bool ready: settings.isoPath !== "" && identity.ok === true && identity.supported === true
 
+    // The launcher steps aside while the game runs and comes back when it ends.
+    Connections {
+        target: game
+        function onRunningChanged() {
+            if (game.running) win.hide()
+            else { win.show(); win.raise(); win.requestActivate() }
+        }
+    }
+
     Connections {
         target: identifier
         function onFinished(result) {

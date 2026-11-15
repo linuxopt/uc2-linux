@@ -196,10 +196,12 @@ ScrollView {
         SectionTitle { text: qsTr("Display") }
         SettingCombo {
             section: "display"; key: "mode"; label: qsTr("Window mode")
-            defaultValue: "borderless"
+            hint: qsTr("Alt+Enter or F11 switches between a window and fullscreen while playing.")
+            defaultValue: "windowed"
             options: [
+                {text: qsTr("Windowed"), value: "windowed"},
                 {text: qsTr("Borderless fullscreen"), value: "borderless"},
-                {text: qsTr("Exclusive fullscreen"), value: "fullscreen"}, {text: qsTr("Windowed"), value: "windowed"}
+                {text: qsTr("Exclusive fullscreen"), value: "fullscreen"}
             ]
         }
         SettingCombo {
