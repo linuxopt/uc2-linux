@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds out/UC2-Native-x86_64.AppImage (launcher + xrecomp + profiles; never any game data).
+# Builds out/UC2-Native-x86_64.AppImage (launcher + game runtime + xrecomp + profiles;
+# never any game data).
 # Tools and the AppDir live outside the repo (R50): Qt tooling breaks on paths with
 # commas/parentheses, and the repo path has them.
 set -euo pipefail
@@ -40,14 +41,24 @@ done < "$here/tools.lock"
 (cd "$repo" && cargo build --release -p xrecomp)
 cmake -S "$repo/launcher" -B "$cmake_dir" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$cmake_dir" --target uc2-launcher -j "$(nproc)"
+# The game runtime (uc2-run + libuc2rt.so): the Play button runs uc2-run from
+# next to the launcher. Same configuration as scripts/build-game.sh.
+rt_dir=$root/runtime-lib
+gen=(); command -v ninja >/dev/null && gen=(-G Ninja)
+cmake -S "$repo/runtime" -B "$rt_dir" "${gen[@]}" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DUC2_BUILD_TESTS=OFF
+cmake --build "$rt_dir" --target uc2rt uc2-run -j "$(nproc)"
 
 # --- AppDir ----------------------------------------------------------------------------
 rm -rf "$appdir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/share/uc2-native/profiles"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$appdir/usr/share/uc2-native/profiles"
 install -m755 "$cmake_dir/uc2-launcher" "$appdir/usr/bin/uc2-launcher"
 install -m755 "$repo/target/release/xrecomp" "$appdir/usr/bin/xrecomp"
+install -m755 "$rt_dir/uc2-run" "$appdir/usr/bin/uc2-run"
+install -m755 "$rt_dir/libuc2rt.so" "$appdir/usr/lib/libuc2rt.so"
 # Strip our own binaries with host strip (linuxdeploy's bundled strip is too old, see NO_STRIP).
-strip "$appdir/usr/bin/uc2-launcher" "$appdir/usr/bin/xrecomp"
+strip "$appdir/usr/bin/uc2-launcher" "$appdir/usr/bin/xrecomp" "$appdir/usr/bin/uc2-run"
+strip --strip-unneeded "$appdir/usr/lib/libuc2rt.so"
 install -m644 "$repo"/profiles/*.toml "$appdir/usr/share/uc2-native/profiles/"
 # linuxdeploy names the icon after the file, so stage it as uc2-native.svg.
 icondir=$root/icon
@@ -77,6 +88,8 @@ export EXTRA_PLATFORM_PLUGINS=$extra
 
 "$tools/linuxdeploy-x86_64.AppImage" --appdir "$appdir" \
     --executable "$appdir/usr/bin/uc2-launcher" \
+    --executable "$appdir/usr/bin/uc2-run" \
+    --library "$appdir/usr/lib/libuc2rt.so" \
     --desktop-file "$here/uc2-native.desktop" \
     --icon-file "$icondir/uc2-native.svg" \
     --custom-apprun "$here/AppRun" \
