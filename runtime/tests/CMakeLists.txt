@@ -102,3 +102,10 @@ target_include_directories(test_input PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_input PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 uc2_warnings(test_input)
 add_test(NAME test_input COMMAND test_input)
+
+# The Bonus Pack's HasContent answers (hle/content.cpp).
+add_executable(test_content test_content.cpp ${UC2RT_SOURCES_ABS})
+target_include_directories(test_content PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_content PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+uc2_warnings(test_content)
+add_test(NAME test_content COMMAND test_content)

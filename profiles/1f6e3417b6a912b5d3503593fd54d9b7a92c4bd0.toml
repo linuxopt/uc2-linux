@@ -90,6 +90,15 @@ hook = "MovieDecode"
 name = "xapi_sleep"
 hook = "BootSleep"
 
+# UBaseGUIController::HasContent: is a skin, map or mutator installed. The
+# console asked its list of Xbox Live downloads (T:\$C\) about every
+# alternate character skin and the four Bonus Pack maps, all of which are on
+# the disc; the runtime answers instead, which unlocks the Bonus Pack
+# (runtime/src/hle/content.cpp).
+[functions."0x000cf810"]
+name = "gui_has_content"
+hle = "HasContent"
+
 # XAPI controller functions (XPP): opening and reading controllers go to the
 # runtime's SDL input (runtime/src/hle/xinput.cpp). XGetDevices and
 # XGetDeviceChanges stay original; the runtime keeps their record current.
