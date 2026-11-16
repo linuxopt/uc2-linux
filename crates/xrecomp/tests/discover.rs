@@ -310,6 +310,55 @@ fn jump_table_bound_skips_scheduled_instructions() {
     assert_eq!(t.len(), 6);
 }
 
+/// `<load edi>` `cmp eax, edi` `ja def` `jmp [eax*4+DATA]`; the data table
+/// holds 6 code pointers, so a missed bound shows as 6 targets.
+fn register_bound_switch(load: impl Fn(&mut CodeAssembler)) -> Vec<u32> {
+    let (code, l) = asm(|a, _| {
+        let mut def = a.create_label();
+        let mut c: Vec<CodeLabel> = (0..4).map(|_| a.create_label()).collect();
+        load(a);
+        a.cmp(eax, edi).unwrap();
+        a.ja(def).unwrap();
+        a.jmp(dword_ptr(eax * 4 + DATA)).unwrap();
+        for (i, lab) in c.iter_mut().enumerate() {
+            a.set_label(lab).unwrap();
+            a.mov(eax, i as u32).unwrap();
+            a.ret().unwrap();
+        }
+        a.set_label(&mut def).unwrap();
+        a.ret().unwrap();
+        c
+    });
+    let data = dwords(&[l[0], l[1], l[2], l[3], l[0], l[1], 0]);
+    let p = discover(&img(code, data), &[], &[]);
+    p.functions[&CODE]
+        .blocks
+        .values()
+        .find_map(|b| match &b.term {
+            Terminator::Switch { targets, .. } => Some(targets.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn jump_table_bound_in_a_register_holding_a_constant() {
+    // XONLINE's 0x348c2e: `push 9; pop edi; cmp eax, edi; ja`.
+    let t = register_bound_switch(|a| {
+        a.push(3).unwrap();
+        a.pop(edi).unwrap();
+    });
+    assert_eq!(t.len(), 4);
+    let t = register_bound_switch(|a| {
+        a.mov(edi, 3u32).unwrap();
+        a.mov(esi, ecx).unwrap(); // leaves edi alone
+    });
+    assert_eq!(t.len(), 4);
+    // edi not a known constant: no bound, entries read while they point into code.
+    let t = register_bound_switch(|a| a.mov(edi, dword_ptr(esp + 4)).unwrap());
+    assert_eq!(t.len(), 6);
+}
+
 #[test]
 fn seed_inside_later_found_table_is_rejected() {
     // F (switch with an in-code table) is reached only through G, a

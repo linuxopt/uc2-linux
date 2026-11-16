@@ -3,6 +3,7 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 
 // Starts the game (uc2-run) from the Play tab and reports when it ends.
 //
@@ -18,9 +19,11 @@ public:
         QStringList args;
         QString error;  // why the game can't start; empty when it can
         QString logPath;
+        QStringList env;  // KEY=VALUE added to the game's environment
     };
-    // The command that plays `isoPath`, or why it can't run.
-    static Command command(const QString &isoPath, bool mangohud);
+    // The command that plays `isoPath`, or why it can't run. `online` is a
+    // lobby session (LobbyClient::session()); empty plays offline.
+    static Command command(const QString &isoPath, bool mangohud, const QVariantMap &online = {});
 
     explicit GameRunner(QObject *parent = nullptr);
     ~GameRunner() override;
@@ -29,7 +32,7 @@ public:
     QString status() const { return m_status; }
 
     // Starts the game; false (and status says why) when it can't.
-    Q_INVOKABLE bool play(const QString &isoPath, bool mangohud);
+    Q_INVOKABLE bool play(const QString &isoPath, bool mangohud, const QVariantMap &online = {});
 
 signals:
     void runningChanged();

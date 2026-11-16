@@ -176,7 +176,7 @@ Item {
             }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Starting the match from here comes with the playable game. For now the lobby shows who is in.")
+                text: qsTr("Everyone in this lobby: press Play online on the Play tab. In the game, one player chooses Networked Combat, then Host System Link Game; the others choose Join System Link Game and pick that match. Join while the host waits in the pre-match screen.")
                 color: Theme.textDim
                 wrapMode: Text.WordWrap
             }

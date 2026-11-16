@@ -65,9 +65,20 @@ private slots:
         QTRY_COMPARE(guest.currentLobby().value("members").toList().size(), 2);
         QTRY_COMPARE(host.currentLobby().value("members").toList().size(), 2);  // lobby_update
 
+        // In a lobby, each player has a relay session for the game: the
+        // server's UDP port, their own token and virtual address.
+        const QVariantMap hs = host.session(), gs = guest.session();
+        QVERIFY(hs.value("server").toString().startsWith("127.0.0.1:"));
+        QCOMPARE(hs.value("server"), gs.value("server"));
+        QCOMPARE(hs.value("token").toString().size(), 16);
+        QVERIFY(hs.value("token") != gs.value("token"));
+        QVERIFY(hs.value("vaddr").toString().startsWith("10."));
+        QVERIFY(hs.value("vaddr") != gs.value("vaddr"));
+
         host.leaveLobby();  // the host leaving closes the lobby
         QTRY_VERIFY(guest.currentLobby().isEmpty());
         QVERIFY(guest.error().contains("host left"));
+        QVERIFY(guest.session().isEmpty());  // no lobby, no session
     }
 
     void buildMismatchIsReported() {

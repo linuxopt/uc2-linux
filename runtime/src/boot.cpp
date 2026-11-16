@@ -1,3 +1,4 @@
+#include "net/relay.h"
 #include "profiler.h"
 #include "boot.h"
 
@@ -255,6 +256,7 @@ int run(const Options &o) {
     std::printf("%zu textures written to %s/dump/textures\n", n, config().data_dir.c_str());
     std::exit(0);
   }
+  net::start(net::settings_from_env());
   hw::init();
   profiler::start();
   {  // SIGUSR1 (kill -USR1 <pid>): log what every guest thread waits on.

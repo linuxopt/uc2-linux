@@ -5,13 +5,19 @@
 // own layout inside the caller's 116-byte XBOX SHA context; the RC4 key
 // struct is the Xbox's {UCHAR perm[256]; UCHAR index1, index2}.
 //
-// DES/3DES (XcKeyTable, XcBlockCryptCBC), RSA (XcModExp,
-// XcVerifyPKCS1Signature) are only used by the Xbox Live and secure-network
-// libraries, which v1 does not support (networking reports no link). Reaching
-// one ends the run with a report naming it (ruling R16).
+// DES/3DES (XcKeyTable, XcBlockCrypt, XcBlockCryptCBC; kernel/des.h): the
+// network library encrypts System Link traffic with them (online play,
+// docs/notes/m7-online-play.md). The key table is our Schedule layout inside
+// the caller's buffer (128 bytes for DES, 384 for 3DES, as on the Xbox).
+// XcModExp (kernel/bignum.h) is the Diffie-Hellman key exchange of a System
+// Link session. XcVerifyPKCS1Signature (RSA) is only used by Xbox Live, which
+// is not supported; reaching it ends the run with a report naming it (R16).
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
+#include "kernel/bignum.h"
+#include "kernel/des.h"
 #include "kernel/dispatch.h"
 #include "kernel/objects.h"
 
@@ -199,7 +205,84 @@ UC2_KERNEL(XcDESKeyParity) {
   return 0;
 }
 
-UC2_KERNEL(XcKeyTable) { network_crypto("XcKeyTable (DES/3DES)"); }
-UC2_KERNEL(XcBlockCryptCBC) { network_crypto("XcBlockCryptCBC (DES/3DES)"); }
-UC2_KERNEL(XcModExp) { network_crypto("XcModExp (RSA)"); }
+namespace {
+
+constexpr uint32_t DES_CIPHER = 0, DES3_CIPHER = 1;
+
+// The key table in guest memory (any alignment): one schedule, or three.
+void load_tables(uint32_t va, uint32_t cipher, des::Schedule s[3]) {
+  std::memcpy(s, uc2_mem + va, cipher == DES3_CIPHER ? 3 * sizeof(des::Schedule) : sizeof(des::Schedule));
+}
+
+void crypt_block(uint32_t cipher, const des::Schedule s[3], const uint8_t in[8], uint8_t out[8], bool encrypt) {
+  if (cipher == DES3_CIPHER) des::crypt3(s, in, out, encrypt);
+  else des::crypt(s[0], in, out, encrypt);
+}
+
+}  // namespace
+
+// XcKeyTable(ULONG dwCipher, OUT PUCHAR pbKeyTable, PUCHAR pbKey): the key
+// schedule of an 8-byte DES key, or of a 24-byte triple-DES key.
+UC2_KERNEL(XcKeyTable) {
+  if (a[0] != DES_CIPHER && a[0] != DES3_CIPHER) log("XcKeyTable: unknown cipher %u, treated as DES", a[0]);
+  const uint32_t n = a[0] == DES3_CIPHER ? 3 : 1;
+  des::Schedule s[3];
+  for (uint32_t i = 0; i < n; i++) des::key_schedule(uc2_mem + a[2] + 8 * i, &s[i]);
+  std::memcpy(uc2_mem + a[1], s, n * sizeof(des::Schedule));
+  return 0;
+}
+
+// XcBlockCrypt(ULONG dwCipher, OUT PUCHAR pbOutput, PUCHAR pbInput,
+//   PUCHAR pbKeyTable, ULONG dwOp): one 8-byte block; dwOp != 0 encrypts.
+UC2_KERNEL(XcBlockCrypt) {
+  des::Schedule s[3];
+  load_tables(a[3], a[0], s);
+  uint8_t in[8], out[8];
+  std::memcpy(in, uc2_mem + a[2], 8);
+  crypt_block(a[0], s, in, out, a[4] != 0);
+  std::memcpy(uc2_mem + a[1], out, 8);
+  return 0;
+}
+
+// XcBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, OUT PUCHAR pbOutput,
+//   PUCHAR pbInput, PUCHAR pbKeyTable, ULONG dwOp, IN OUT PUCHAR pbFeedback):
+// cipher-block chaining over whole 8-byte blocks; the feedback block (the
+// IV) is updated so a following call continues the chain.
+UC2_KERNEL(XcBlockCryptCBC) {
+  const uint32_t cipher = a[0], len = a[1] & ~7u, out = a[2], in = a[3], fb = a[6];
+  const bool encrypt = a[5] != 0;
+  des::Schedule s[3];
+  load_tables(a[4], cipher, s);
+  uint8_t chain[8];
+  std::memcpy(chain, uc2_mem + fb, 8);
+  for (uint32_t off = 0; off < len; off += 8) {
+    uint8_t blk[8], res[8];
+    std::memcpy(blk, uc2_mem + in + off, 8);
+    if (encrypt) {
+      for (int i = 0; i < 8; i++) blk[i] ^= chain[i];
+      crypt_block(cipher, s, blk, res, true);
+      std::memcpy(chain, res, 8);
+    } else {
+      crypt_block(cipher, s, blk, res, false);
+      for (int i = 0; i < 8; i++) res[i] ^= chain[i];
+      std::memcpy(chain, blk, 8);
+    }
+    std::memcpy(uc2_mem + out + off, res, 8);
+  }
+  std::memcpy(uc2_mem + fb, chain, 8);
+  return 0;
+}
+// XcModExp(OUT PULONG pA, PULONG pB, PULONG pC, PULONG pD, ULONG dwN):
+// A = B ^ C mod D, each dwN little-endian dwords.
+UC2_KERNEL(XcModExp) {
+  const uint32_t n = a[4];
+  if (n == 0 || n > 512) return 0;
+  std::vector<uint32_t> base(n), exp(n), mod(n), res(n);
+  std::memcpy(base.data(), uc2_mem + a[1], 4 * n);
+  std::memcpy(exp.data(), uc2_mem + a[2], 4 * n);
+  std::memcpy(mod.data(), uc2_mem + a[3], 4 * n);
+  bignum::modexp(res.data(), base.data(), exp.data(), mod.data(), n);
+  std::memcpy(uc2_mem + a[0], res.data(), 4 * n);
+  return 0;
+}
 UC2_KERNEL(XcVerifyPKCS1Signature) { network_crypto("XcVerifyPKCS1Signature (RSA)"); }

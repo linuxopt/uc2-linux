@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 
 PROTO_VERSION = 1
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 
 # Limits. Every one is enforced; a client that breaks one is disconnected or
 # its message is refused.
@@ -42,7 +42,7 @@ CONTROL_RATE = 20.0            # control messages per second (burst 40)
 UDP_PACKET_RATE = 2000.0       # relayed packets per second per player
 UDP_BYTE_RATE = 2_000_000.0    # relayed bytes per second per player
 UDP_IDLE = 30.0                # seconds before an unrefreshed UDP endpoint is dropped
-MAX_PAYLOAD = 1400             # game payload bytes per datagram
+MAX_PAYLOAD = 1514             # payload bytes per datagram: a whole Ethernet frame
 
 # Relay datagrams (see PROTOCOL.md).
 MAGIC = b"UC2R"

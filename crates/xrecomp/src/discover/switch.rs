@@ -87,7 +87,36 @@ impl Neutral {
     }
 }
 
-/// `cmp reg, imm` … `ja default` ending at `end` → `imm + 1` cases.
+/// The constant in `reg` just before `end`: `mov reg, imm32`, or
+/// `push imm` immediately followed by `pop reg` (a compact way compilers load
+/// small constants), with only instructions that leave `reg` alone between it
+/// and `end`.
+fn reg_constant(img: &dyn Image, end: u32, reg: Register) -> Option<u32> {
+    let mut info = InstructionInfoFactory::new();
+    find_before(img, end, MAX_SKIP, &mut |i: &Instruction| {
+        if i.code() == Code::Mov_r32_imm32 && i.op0_register() == reg {
+            return Step::Found(i.immediate32());
+        }
+        if i.code() == Code::Pop_r32 && i.op0_register() == reg {
+            let push = ending_at(img, i.ip32()).find(|p| matches!(p.code(), Code::Pushd_imm8 | Code::Pushd_imm32));
+            return match push {
+                Some(p) => Step::Found(p.immediate32()),
+                None => Step::Stop,
+            };
+        }
+        let writes = info.info(i).used_registers().iter().any(|u| {
+            u.register().full_register32() == reg && !matches!(u.access(), OpAccess::Read | OpAccess::CondRead)
+        });
+        match i.flow_control() == FlowControl::Next && !writes {
+            true => Step::Skip,
+            false => Step::Stop,
+        }
+    })
+}
+
+/// `cmp reg, imm` … `ja default` ending at `end` → `imm + 1` cases. The
+/// bound may also be a register holding a constant (`push 9; pop edi; cmp
+/// eax, edi; ja`).
 fn cmp_ja_bound(img: &dyn Image, n: &mut Neutral, end: u32, reg: Register) -> Option<u32> {
     let mut ja_step = |j: &Instruction| {
         if matches!(j.code(), Code::Ja_rel8_32 | Code::Ja_rel32_32) {
@@ -96,8 +125,21 @@ fn cmp_ja_bound(img: &dyn Image, n: &mut Neutral, end: u32, reg: Register) -> Op
                     c.code(),
                     Code::Cmp_rm32_imm8 | Code::Cmp_rm32_imm32 | Code::Cmp_EAX_imm32
                 ) && c.op0_kind() == OpKind::Register;
-                if is_cmp && c.op0_register() == reg {
-                    let imm = c.immediate(1) as u32;
+                let bound = if is_cmp && c.op0_register() == reg {
+                    Some(c.immediate(1) as u32)
+                } else if matches!(c.code(), Code::Cmp_rm32_r32 | Code::Cmp_r32_rm32)
+                    && c.op0_kind() == OpKind::Register
+                    && c.op1_kind() == OpKind::Register
+                    && c.op0_register() == reg
+                {
+                    match reg_constant(img, c.ip32(), c.op1_register()) {
+                        Some(v) => Some(v),
+                        None => return Step::Stop,
+                    }
+                } else {
+                    None
+                };
+                if let Some(imm) = bound {
                     return match imm < MAX_CASES {
                         true => Step::Found(imm + 1),
                         false => Step::Stop,

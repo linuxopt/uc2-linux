@@ -11,6 +11,7 @@
 #include "hle/xinput.h"
 #include "hw/ac97.h"
 #include "hw/apu.h"
+#include "hw/nic.h"
 #include "kernel/objects.h"
 
 #include <algorithm>
@@ -128,6 +129,7 @@ void init() {
     log("hw: 0x%08x = 0x%08x (%s)", r.va, r.value, r.why);
   }
   ac97::init();
+  nic::init();
   // NV2A command FIFO status: empty. Commands are run when PUT is written, so
   // the FIFO never holds any (Direct3D's idle wait at 0x38945e).
   M32(0xFD003214u) = 0x10;  // NV_PFIFO_CACHE1_STATUS: low mark (empty)
@@ -157,6 +159,7 @@ void tick() {
   gpu::poll();
   hle::xinput_tick();
   apu::tick();
+  nic::tick();
 }
 
 // NV2A (GPU) registers, base 0xFD000000. Only behaviour Direct3D waits for.
@@ -220,6 +223,7 @@ void on_write(uint32_t addr, uint32_t value, int size) {
     return;
   }
   if (addr >= ac97::BASE && addr < ac97::BASE + 0x1000) ac97::on_write(addr, value, size);
+  if (addr >= nic::BASE && addr < nic::BASE + nic::SIZE) nic::on_write(addr, value, size);
 }
 
 }  // namespace uc2rt::hw

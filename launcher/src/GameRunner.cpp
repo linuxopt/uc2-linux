@@ -6,7 +6,7 @@
 
 #include "GamePaths.h"
 
-GameRunner::Command GameRunner::command(const QString &isoPath, bool mangohud) {
+GameRunner::Command GameRunner::command(const QString &isoPath, bool mangohud, const QVariantMap &online) {
     Command c;
     const GamePaths p = GamePaths::resolve();
     const QString &runtime = p.runtime;
@@ -25,6 +25,11 @@ GameRunner::Command GameRunner::command(const QString &isoPath, bool mangohud) {
     // Direct argv, never a shell: the paths may contain spaces, commas, parentheses.
     c.program = runtime;
     c.args = {"--iso", isoPath, "--game", gameLib, "--data-dir", dataDir, "--log", c.logPath};
+    // Online: the runtime's network card goes through the lobby's relay
+    // (runtime/src/net/relay.h). Cheats never reach an online game.
+    if (!online.isEmpty())
+        c.env = {"UC2_NET_SERVER=" + online.value("server").toString(), "UC2_NET_TOKEN=" + online.value("token").toString(),
+                 "UC2_NET_VADDR=" + online.value("vaddr").toString()};
     if (mangohud) {
         const QString mh = QStandardPaths::findExecutable("mangohud");
         if (!mh.isEmpty()) {
@@ -51,9 +56,9 @@ void GameRunner::setStatus(const QString &s) {
     emit statusChanged();
 }
 
-bool GameRunner::play(const QString &isoPath, bool mangohud) {
+bool GameRunner::play(const QString &isoPath, bool mangohud, const QVariantMap &online) {
     if (m_proc) return false;
-    const Command c = command(isoPath, mangohud);
+    const Command c = command(isoPath, mangohud, online);
     if (!c.error.isEmpty()) {
         setStatus(c.error);
         return false;
@@ -64,6 +69,11 @@ bool GameRunner::play(const QString &isoPath, bool mangohud) {
 
     m_proc = new QProcess(this);
     m_proc->setProcessChannelMode(QProcess::ForwardedChannels);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    for (const QString &kv : c.env) env.insert(kv.section('=', 0, 0), kv.section('=', 1));
+    if (c.env.isEmpty())  // offline: no stale session from the launcher's own environment
+        for (const char *k : {"UC2_NET_SERVER", "UC2_NET_TOKEN", "UC2_NET_VADDR"}) env.remove(k);
+    m_proc->setProcessEnvironment(env);
     connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
             m_startFailed = true;

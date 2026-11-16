@@ -65,8 +65,8 @@ set(UC2RT_SOURCES
     src/kernel/dpc.cpp src/kernel/handles.cpp src/kernel/critsec.cpp src/cpu/indirect.cpp src/cpu/eh.cpp
     src/cpu/token.cpp src/cpu/thread.cpp src/cpu/irql.cpp src/cpu/time.cpp src/cpu/cpuid.cpp
     src/cpu/ports.cpp src/cpu/fpstate.cpp src/fs/paths.cpp src/fs/vfs.cpp src/fs/ini_tweaks.cpp src/kernel/file_io.cpp
-    src/kernel/mm.cpp src/kernel/rtl.cpp src/kernel/hal.cpp src/kernel/xc_crypto.cpp src/boot.cpp src/hw/mmio.cpp src/hw/apu.cpp src/hw/ac97.cpp src/hle/registry.cpp
-  src/hle/movies.cpp src/hle/xapi.cpp src/hle/dsound.cpp src/hle/xinput.cpp src/hle/widescreen.cpp src/hle/content.cpp src/input/input.cpp
+    src/kernel/mm.cpp src/kernel/rtl.cpp src/kernel/hal.cpp src/kernel/xc_crypto.cpp src/kernel/des.cpp src/kernel/bignum.cpp src/boot.cpp src/hw/mmio.cpp src/hw/apu.cpp src/hw/ac97.cpp src/hle/registry.cpp
+  src/hle/movies.cpp src/hle/xapi.cpp src/hle/dsound.cpp src/hle/xinput.cpp src/hle/widescreen.cpp src/hle/content.cpp src/input/input.cpp src/hw/nic.cpp src/net/relay.cpp
     src/gpu/display.cpp src/gpu/pfifo.cpp src/gpu/kelvin.cpp src/gpu/vsh.cpp src/gpu/psh.cpp
     src/gpu/texture.cpp src/gpu/texpack.cpp src/gpu/vk_render.cpp src/gpu/gfx_settings.cpp src/gpu/scaler.cpp src/gpu/ssao.cpp src/gpu/bloom.cpp)
 set(UC2RT_SOURCES_ABS "")

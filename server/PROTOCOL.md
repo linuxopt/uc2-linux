@@ -26,7 +26,8 @@ Errors: `{"op":"error","code":"…","message":"…"}` with codes
 
 ## Relay (UDP)
 
-Client to server, big-endian, then the game payload (at most 1,400 bytes):
+Client to server, big-endian, then the payload (at most 1,514 bytes: the runtime sends whole Ethernet
+frames from the emulated network card, with both ports 0):
 
 | Bytes | Field |
 |---|---|
@@ -40,7 +41,7 @@ Client to server, big-endian, then the game payload (at most 1,400 bytes):
 | 2 | destination port |
 
 Server to client: the same layout with the token replaced by the 4-byte
-source virtual address followed by the destination (24 bytes of header).
+source virtual address followed by the destination (20 bytes of header).
 
 A client sends a keep-alive (flags 1, no payload) right after `welcome` and
 every 10 seconds; the server answers it, which also keeps NAT mappings open.

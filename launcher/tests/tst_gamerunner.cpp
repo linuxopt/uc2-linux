@@ -60,6 +60,15 @@ private slots:
                                       data + "/logs/last-run.log"}));
     }
 
+    void onlineSessionGoesToTheGame() {
+        const QVariantMap online{{"server", "203.0.113.5:39200"}, {"token", "00112233445566ff"}, {"vaddr", "10.0.0.7"}};
+        const auto c = GameRunner::command(iso, false, online);
+        QVERIFY2(c.error.isEmpty(), qPrintable(c.error));
+        QCOMPARE(c.env, (QStringList{"UC2_NET_SERVER=203.0.113.5:39200", "UC2_NET_TOKEN=00112233445566ff",
+                                     "UC2_NET_VADDR=10.0.0.7"}));
+        QVERIFY(GameRunner::command(iso, false).env.isEmpty());  // offline
+    }
+
     void missingPiecesAreReported() {
         QVERIFY(!GameRunner::command(dir.filePath("nope.iso"), false).error.isEmpty());
         qputenv("UC2_GAME_LIB", dir.filePath("missing.so").toUtf8());

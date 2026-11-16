@@ -43,11 +43,11 @@ Item {
             objectName: "playButton"
             anchors.horizontalCenter: parent.horizontalCenter
             visible: !builder.needed && !builder.building
-            text: game.running ? qsTr("Running…") : qsTr("Play")
+            text: game.running ? qsTr("Running…") : lobby.currentLobby.id !== undefined ? qsTr("Play online") : qsTr("Play")
             enabled: !game.running
             width: 200
             height: 48
-            onClicked: game.play(settings.isoPath, settings.get("display", "mangohud", false))
+            onClicked: game.play(settings.isoPath, settings.get("display", "mangohud", false), lobby.session())
         }
         AccentButton {
             objectName: "buildButton"

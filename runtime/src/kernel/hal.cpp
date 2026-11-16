@@ -16,6 +16,7 @@
 #include <string>
 
 #include "config.h"
+#include "net/relay.h"
 #include "kernel/dispatch.h"
 #include "kernel/objects.h"
 
@@ -212,8 +213,10 @@ UC2_KERNEL(AvSetDisplayMode) {
 
 // PhyInitialize(BOOLEAN forceReset, PVOID param)
 UC2_KERNEL(PhyInitialize) { return STATUS_SUCCESS; }
-// PhyGetLinkState(BOOLEAN update): no XNET_ETHERNET_LINK_ACTIVE bit, no link.
-UC2_KERNEL(PhyGetLinkState) { return 0; }
+// PhyGetLinkState(BOOLEAN update): offline, no XNET_ETHERNET_LINK_ACTIVE bit
+// (no cable); online (net/relay.h), a 100 Mbit full-duplex link:
+// XNET_ETHERNET_LINK_ACTIVE 0x01 | LINK_100MBPS 0x02 | LINK_FULL_DUPLEX 0x08.
+UC2_KERNEL(PhyGetLinkState) { return net::enabled() ? 0x0B : 0; }
 
 // ---- XBE sections -------------------------------------------------------------------
 // Every section is in memory from boot (the loader maps the whole image and
@@ -264,8 +267,8 @@ UC2_KERNEL(ExQueryNonVolatileSetting) {
     case 0x0012: dword = 1; break;              // XC_DVD_REGION: 1
     case 0x0100: type = REG_BINARY; len = 12; std::memcpy(bytes, "000000000001", 12); break;  // serial
     case 0x0101: type = REG_BINARY; len = 6; {                                                 // MAC
-      const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-      std::memcpy(bytes, mac, 6);
+      const auto mac = net::mac();  // one per player online (net/relay.h)
+      std::memcpy(bytes, mac.data(), 6);
     } break;
     case 0x0102: type = REG_BINARY; len = 16; fill_placeholder(bytes, 16, 0x4F4E4B59); break;  // online key
     case 0x0103: dword = 0x00400100; break;     // XC_FACTORY_AV_REGION: NTSC-M, 60 Hz
@@ -276,8 +279,8 @@ UC2_KERNEL(ExQueryNonVolatileSetting) {
       auto put32 = [&](uint32_t off, uint32_t v) { std::memcpy(bytes + off, &v, 4); };
       put32(0x2C, 1);                           // game region (encrypted section on hardware)
       std::memcpy(bytes + 0x34, "000000000001", 12);                      // serial number
-      const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-      std::memcpy(bytes + 0x40, mac, 6);
+      const auto mac = net::mac();
+      std::memcpy(bytes + 0x40, mac.data(), 6);
       fill_placeholder(bytes + 0x48, 16, 0x4F4E4B59);                     // online key
       put32(0x58, 0x00400100);                  // video standard: NTSC-M
       std::memcpy(bytes + 0x68, "UTC", 4);      // standard / daylight time zone names

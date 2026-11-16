@@ -109,3 +109,10 @@ target_include_directories(test_content PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_content PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
 uc2_warnings(test_content)
 add_test(NAME test_content COMMAND test_content)
+
+# Online play: relay wire format and the network card's rings (net/, hw/nic).
+add_executable(test_net test_net.cpp ${UC2RT_SOURCES_ABS})
+target_include_directories(test_net PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_net PRIVATE uc2fs_ffi_test uc2rt_deps Catch2::Catch2WithMain ${CMAKE_DL_LIBS})
+uc2_warnings(test_net)
+add_test(NAME test_net COMMAND test_net)

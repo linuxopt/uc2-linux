@@ -72,6 +72,7 @@ void LobbyClient::connectTo(const QString &address, const QString &name, const Q
     }
     m_name = name.trimmed();
     m_build = build;
+    m_host = host;
     setError({});
     setState(Connecting);
     m_sock.connectToHost(host, port);
@@ -131,6 +132,9 @@ void LobbyClient::handle(const QVariantMap &msg) {
     if (op == "welcome") {
         m_playerId = msg.value("player_id").toInt();
         m_motd = msg.value("motd").toString();
+        m_token = msg.value("token").toString();
+        m_vaddr = msg.value("vaddr").toString();
+        m_udpPort = msg.value("udp_port").toInt();
         setState(Connected);
         m_ping.start();
         m_poll.start();
@@ -166,4 +170,11 @@ void LobbyClient::setState(State s) {
     }
     m_state = s;
     emit stateChanged();
+}
+
+QVariantMap LobbyClient::session() const {
+    if (m_state != Connected || m_lobby.isEmpty() || m_token.isEmpty() || m_vaddr.isEmpty() || m_udpPort <= 0)
+        return {};
+    const QString host = m_host.contains(':') ? "[" + m_host + "]" : m_host;  // IPv6 literal
+    return {{"server", host + ":" + QString::number(m_udpPort)}, {"token", m_token}, {"vaddr", m_vaddr}};
 }

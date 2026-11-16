@@ -34,7 +34,7 @@ In the launcher's **Online** tab, enter `server-address:39200`.
 
 Each is enforced: 32-character names, 64 lobbies, 512 players, 16 players per
 lobby, 8 connections per IP address, 20 lobby messages per second, 2,000 relayed
-packets (2 MB) per second per player, 1,400-byte packets. The relay only
+packets (2 MB) per second per player, 1,514-byte packets (one Ethernet frame). The relay only
 forwards between members of one lobby, and only from the address a player
 connected from, so it cannot be used to send traffic to anyone else.
 
