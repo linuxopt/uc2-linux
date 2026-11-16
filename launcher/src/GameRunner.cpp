@@ -1,26 +1,18 @@
 #include "GameRunner.h"
 
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
 
-namespace {
-
-QString envOr(const char *name, const QString &fallback) {
-    const QString v = qEnvironmentVariable(name);
-    return v.isEmpty() ? fallback : v;
-}
-
-}  // namespace
+#include "GamePaths.h"
 
 GameRunner::Command GameRunner::command(const QString &isoPath, bool mangohud) {
     Command c;
-    const QString runtime = envOr("UC2_RUN", QCoreApplication::applicationDirPath() + "/uc2-run");
-    const QString dataDir = envOr(
-        "UC2_DATA_DIR", QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/uc2-native");
-    const QString gameLib = envOr("UC2_GAME_LIB", dataDir + "/game/uc2_game.so");
-    c.logPath = envOr("UC2_RUN_LOG", dataDir + "/logs/last-run.log");
+    const GamePaths p = GamePaths::resolve();
+    const QString &runtime = p.runtime;
+    const QString &dataDir = p.dataDir;
+    const QString &gameLib = p.gameLib;
+    c.logPath = p.logPath;
 
     if (isoPath.isEmpty() || !QFileInfo::exists(isoPath))
         c.error = QObject::tr("The game disc image isn't there any more: %1").arg(isoPath);

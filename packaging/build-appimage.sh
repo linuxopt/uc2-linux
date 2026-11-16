@@ -56,6 +56,9 @@ install -m755 "$cmake_dir/uc2-launcher" "$appdir/usr/bin/uc2-launcher"
 install -m755 "$repo/target/release/xrecomp" "$appdir/usr/bin/xrecomp"
 install -m755 "$rt_dir/uc2-run" "$appdir/usr/bin/uc2-run"
 install -m755 "$rt_dir/libuc2rt.so" "$appdir/usr/lib/libuc2rt.so"
+# The header the lifted game code includes: the launcher builds the game from
+# the player's disc with it (GameBuilder).
+install -Dm644 "$repo/runtime/include/uc2rt/guest.h" "$appdir/usr/include/uc2rt/guest.h"
 # Strip our own binaries with host strip (linuxdeploy's bundled strip is too old, see NO_STRIP).
 strip "$appdir/usr/bin/uc2-launcher" "$appdir/usr/bin/xrecomp" "$appdir/usr/bin/uc2-run"
 strip --strip-unneeded "$appdir/usr/lib/libuc2rt.so"

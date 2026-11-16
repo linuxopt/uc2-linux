@@ -6,12 +6,8 @@
 
 // Starts the game (uc2-run) from the Play tab and reports when it ends.
 //
-// Where things are, each overridable by an environment variable:
-//   runtime        UC2_RUN       else uc2-run next to the launcher
-//   data folder    UC2_DATA_DIR  else $XDG_DATA_HOME/uc2-native
-//   game library   UC2_GAME_LIB  else <data folder>/game/uc2_game.so
-//   log            UC2_RUN_LOG   else <data folder>/logs/last-run.log
-// With MangoHud on (and installed) the game runs as `mangohud uc2-run ...`.
+// Where things are: GamePaths. With MangoHud on (and installed) the game runs
+// as `mangohud uc2-run ...`.
 class GameRunner : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)

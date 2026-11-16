@@ -43,7 +43,10 @@ ApplicationWindow {
         target: game
         function onRunningChanged() {
             if (game.running) win.hide()
-            else { win.show(); win.raise(); win.requestActivate() }
+            else {
+                win.show(); win.raise(); win.requestActivate()
+                builder.refresh()  // the game may have recorded new entry points
+            }
         }
     }
 
