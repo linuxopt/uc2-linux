@@ -22,20 +22,24 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("uc2-native");
     app.setOrganizationName("uc2-native");
+    // The desktop entry scripts/install-art.sh writes (uc2-native.desktop):
+    // Wayland compositors match the window to it, and with it its icon.
+    app.setDesktopFileName("uc2-native");
     QFont font("Inter");
     font.setFamilies({"Inter", "Noto Sans", "DejaVu Sans", "sans-serif"});
     app.setFont(font);
     QQuickStyle::setStyle("Basic");  // fully custom-styled controls
 
     // User-supplied art (never shipped in the AppImage): the game logo at
-    // $XDG_DATA_HOME/uc2-native/art/icon.png becomes the window icon and the
-    // Play tab's logo when present.
+    // $XDG_DATA_HOME/uc2-native/art/icon.png is the Play tab's logo, and the
+    // window icon is the icon theme's square "uc2-native" set that
+    // scripts/install-art.sh makes from it (else the logo itself).
     const QString artDir =
         QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/uc2-native/art";
     const QString logoPath = artDir + "/icon.png";
     QString logoUrl;
     if (QFileInfo::exists(logoPath)) {
-        app.setWindowIcon(QIcon(logoPath));
+        app.setWindowIcon(QIcon::fromTheme("uc2-native", QIcon(logoPath)));
         logoUrl = QUrl::fromLocalFile(logoPath).toString();
     }
 
