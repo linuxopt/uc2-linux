@@ -34,6 +34,7 @@ online play over the internet).
 11. [Repository layout](#repository-layout)
 12. [Troubleshooting](#troubleshooting)
 13. [Credits and legal](#credits-and-legal)
+14. [License](#license)
 
 ---
 
@@ -463,3 +464,17 @@ Games, Midway, Microsoft, or anyone involved with the original game. *Unreal* an
 *Unreal Championship* are trademarks of Epic Games, Inc.; *Xbox* is a trademark of
 Microsoft. The project contains no copyrighted game data and does not help anyone
 obtain it: you must own the game and use your own disc image.
+
+## License
+
+UC2 Linux is free software, released under the
+[GNU General Public License v3.0](LICENSE) (GPL-3.0-only). You may use, study,
+share and modify it; if you distribute a modified version, you must release its
+source under the same license.
+
+The license covers this project's own code only. It grants nothing for the game
+itself: Unreal Championship 2's code and data remain the property of their owners,
+and the game library the launcher builds from your disc is for your own use and must
+not be shared. Code taken from other projects keeps its own license (see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); MIT-licensed code is compatible
+with the GPL.
