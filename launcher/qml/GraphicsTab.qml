@@ -4,7 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import UC2Launcher
 
-// Graphics, display and FOV options (spec §6). The runtime reads these from
+// Graphics and display options (spec §6); field of view is on the Gameplay tab. The runtime reads these from
 // settings.toml when the game starts; options the chosen GPU cannot do are
 // disabled.
 ScrollView {
@@ -279,27 +279,6 @@ ScrollView {
                 {text: qsTr("Normal (original)"), value: "normal"}, {text: qsTr("More"), value: "more"},
                 {text: qsTr("Maximum"), value: "max"}
             ]
-        }
-        SettingSwitch {
-            section: "game"; key: "skip_boot_waits"; label: qsTr("Skip boot screen waits")
-            hint: qsTr("The startup screens otherwise hold for about 9 seconds with nothing to do.")
-            defaultValue: true
-        }
-
-        SectionTitle { text: qsTr("Field of view") }
-        SettingSlider {
-            section: "fov"; key: "horizontal"; label: qsTr("Horizontal FOV")
-            hint: qsTr("90° is the original game's view at 4:3.")
-            from: 60; to: 130; defaultValue: 90; suffix: "°"
-        }
-        SettingSlider {
-            section: "fov"; key: "weapon"; label: qsTr("Weapon FOV")
-            from: 60; to: 130; defaultValue: 90; suffix: "°"
-        }
-        SettingSlider {
-            section: "fov"; key: "melee_distance"; label: qsTr("Melee camera distance")
-            hint: qsTr("Distance of the third-person camera in melee.")
-            from: 50; to: 200; defaultValue: 100; suffix: "%"
         }
         Item { Layout.preferredHeight: 16 }
     }

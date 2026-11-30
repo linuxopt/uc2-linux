@@ -45,6 +45,35 @@ thread_local uint32_t tl_proj_out = 0, tl_proj_args = 0, tl_canvas = 0;
 
 }  // namespace
 
+// ---- Field of view ([fov] horizontal) -----------------------------------------
+// The game's player view is 90 degrees across at 4:3. Views near that (80-100
+// degrees: the player view, and any small widening the game applies to it)
+// are scaled to the player's field of view; zoomed views (the sniper scope),
+// the menus' 3D scenes (65 degrees) and special wide passes (up to 167
+// degrees in a match) are left as the game made them.
+namespace {
+constexpr float kGameView = 90.0f;  // degrees across at 4:3
+
+void apply_fov(uint32_t m) {
+  const float want = gpu::gfx_settings().fov;
+  if (want <= 0.0f) return;
+  float &m00 = F32(m), &m11 = F32(m + 20);
+  if (m00 == 0.0f || m11 == 0.0f) return;
+  const float across = 2.0f * std::atan(1.0f / std::fabs(m00)) * 180.0f / float(M_PI);
+  if (across < kGameView - 10.0f || across > kGameView + 10.0f) return;
+  // 1 / tan(half): scaling the matrix by tan(game half) / tan(wanted half)
+  // keeps the view's proportions and any change the game makes to it.
+  const float scale = std::tan(kGameView * float(M_PI) / 360.0f) / std::tan(want * float(M_PI) / 360.0f);
+  m00 *= scale;
+  m11 *= scale;
+  static bool said = false;
+  if (!said) {
+    said = true;
+    log("fov: the player view (%.1f degrees across at 4:3) widened to %.1f", double(across), double(want));
+  }
+}
+}  // namespace
+
 // ---- The scene's projection (0x001379C0) ------------------------------------
 // (out matrix in eax; stack: half FOV across, half FOV up, 1, aspect, near,
 // far). Its only caller, the scene set-up (0x133600), inverts the result, so
@@ -60,6 +89,7 @@ UC2_HLE(ProjectionExit) {
   // game's pixel shape at 0x467DE4 (0.909). Square render targets keep theirs.
   const float aspect = F32(tl_proj_args + 12), k = F32(0x467DE4u);
   if (k > 0.0f && std::fabs(aspect / k - float(kNarrow)) < 0.01f) {
+    apply_fov(tl_proj_out);
     if (widened()) F32(tl_proj_out) *= float(kNarrow / display::view_aspect());
     // The scene's view, for ambient occlusion: M[0][0] and M[1][1] are 1 /
     // tan of the half fields of view; near and far are the last arguments.

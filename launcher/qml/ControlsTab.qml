@@ -112,8 +112,8 @@ ScrollView {
             section: "controls"; key: "response_curve"; label: qsTr("Stick response curve")
             defaultValue: "original"
             options: [
-                {text: qsTr("Original"), value: "original"}, {text: qsTr("Linear"), value: "linear"},
-                {text: qsTr("Exponential"), value: "exponential"}
+                {text: qsTr("Original"), value: "original"}, {text: qsTr("Smooth (finer near the centre)"), value: "smooth"},
+                {text: qsTr("Exponential (finest near the centre)"), value: "exponential"}
             ]
         }
         SettingSwitch { section: "controls"; key: "vibration"; label: qsTr("Vibration"); defaultValue: true }

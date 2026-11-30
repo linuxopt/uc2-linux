@@ -36,7 +36,7 @@ qt_add_qml_module(uc2-launcher
     QML_FILES qml/Main.qml qml/SetupPage.qml qml/MainPage.qml qml/Panel.qml qml/Placeholder.qml qml/Theme.qml
               qml/SectionTitle.qml qml/SettingCombo.qml qml/SettingSlider.qml qml/SettingSwitch.qml
               qml/KeyBinding.qml qml/GraphicsTab.qml qml/ControlsTab.qml qml/CheatsTab.qml qml/SavesTab.qml
-              qml/OnlineTab.qml qml/AccentButton.qml qml/PlayTab.qml qml/DiscPicker.qml
+              qml/OnlineTab.qml qml/AccentButton.qml qml/PlayTab.qml qml/DiscPicker.qml qml/GameplayTab.qml
     RESOURCES assets/background-default.svg
 )
 target_link_libraries(uc2-launcher PRIVATE uc2core Qt6::Quick Qt6::QuickControls2)

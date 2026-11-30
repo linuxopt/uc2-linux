@@ -40,6 +40,10 @@ struct Settings {
   double sens_x = 8.0, sens_y = 8.0;  // degrees per 100 counts
   bool invert_y = false;
   double deadzone_left = 0.15, deadzone_right = 0.15;
+  // [controls] response_curve: the stick's travel (past the dead zone) to
+  // its output, out = in ^ curve: original 1, smooth 1.5, exponential 2
+  // (finer aim near the centre, full speed at the edge).
+  double curve = 1.0;
   bool vibration = true;
   Binding bind[T_COUNT];
 };
@@ -79,6 +83,8 @@ void load_settings() {
   s.deadzone_left = c["deadzone_left"].value_or(15.0) / 100.0;
   s.deadzone_right = c["deadzone_right"].value_or(15.0) / 100.0;
   s.vibration = c["vibration"].value_or(true);
+  const std::string rc = c["response_curve"].value_or(std::string("original"));
+  s.curve = rc == "exponential" ? 2.0 : rc == "smooth" ? 1.5 : 1.0;  // "linear" (older settings): original
   const auto kb = t["controls"]["keyboard"];
   for (int i = 0; i < T_COUNT; i++) {
     const std::string name = kb[INPUTS[i].key].value_or(std::string(INPUTS[i].def));
@@ -107,7 +113,9 @@ void stick(double x, double y, double dz, int16_t *ox, int16_t *oy) {
     *ox = *oy = 0;
     return;
   }
-  const double k = std::min(1.0, (m - dz) / (1.0 - dz)) / m;
+  double r = std::min(1.0, (m - dz) / (1.0 - dz));
+  if (g_set.curve != 1.0) r = std::pow(r, g_set.curve);
+  const double k = r / m;
   *ox = axis(x * k);
   *oy = axis(y * k);
 }

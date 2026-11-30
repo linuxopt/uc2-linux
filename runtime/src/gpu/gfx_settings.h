@@ -44,6 +44,14 @@ struct GfxSettings {
   std::string blood = "more";
   // [game]: skip the ~9 s the boot screens hold for.
   bool skip_boot_waits = true;
+  // [game] language: en, fr, de, es, it (the console's language setting the
+  // game reads: its menus, text and voices; kernel/hal.cpp).
+  std::string language = "en";
+  // [fov] horizontal: the horizontal field of view in degrees at 4:3 for the
+  // game's normal view (wider screens add to the sides); 0 (setting 90) =
+  // the game's own.
+  // Zoomed views (the sniper scope) keep theirs (hle/widescreen.cpp).
+  float fov = 0.0f;
   // [display]
   int fps_limit = 60;          // flips per second the game may make; 0 = unlimited
   std::string vsync = "on";    // on (FIFO), mailbox, off (immediate)

@@ -71,7 +71,7 @@ Item {
                     onDiscChosen: path => root.discChosen(path)
                 }
                 GraphicsTab {}
-                Placeholder { name: qsTr("Gameplay") }
+                GameplayTab {}
                 ControlsTab {}
                 CheatsTab {}
                 SavesTab {}

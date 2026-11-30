@@ -16,6 +16,7 @@
 #include <string>
 
 #include "config.h"
+#include "gpu/gfx_settings.h"
 #include "net/relay.h"
 #include "kernel/dispatch.h"
 #include "kernel/objects.h"
@@ -244,6 +245,15 @@ UC2_KERNEL(XeUnloadSection) {
 
 // ---- Console settings (the EEPROM) ---------------------------------------------------
 
+namespace {
+// XC_LANGUAGE for [game] language: 1 English, 3 German, 4 French, 5 Spanish,
+// 6 Italian (the languages on the disc).
+uint32_t xc_language() {
+  const std::string &l = gpu::gfx_settings().language;
+  return l == "de" ? 3 : l == "fr" ? 4 : l == "es" ? 5 : l == "it" ? 6 : 1;
+}
+}  // namespace
+
 // ExQueryNonVolatileSetting(ULONG ValueIndex, OUT PULONG Type, OUT PVOID Value, ULONG ValueLength,
 //   OUT PULONG ResultLength)
 UC2_KERNEL(ExQueryNonVolatileSetting) {
@@ -256,7 +266,7 @@ UC2_KERNEL(ExQueryNonVolatileSetting) {
     case 0x0001: case 0x0004:                   // XC_TZ_STD_NAME / XC_TZ_DLT_NAME
       type = REG_BINARY; len = 4; std::memcpy(bytes, "UTC", 4); break;
     case 0x0002: case 0x0005: type = REG_BINARY; len = 4; break;  // XC_TZ_*_DATE: none
-    case 0x0007: dword = 1; break;              // XC_LANGUAGE: English
+    case 0x0007: dword = xc_language(); break;  // XC_LANGUAGE: [game] language
     case 0x0008: dword = 0; break;              // XC_VIDEO: no widescreen, 480p, 720p or 1080i
     case 0x0009: dword = 0; break;              // XC_AUDIO: stereo
     case 0x000A: dword = 0; break;              // XC_P_CONTROL_GAMES: no restriction
@@ -285,7 +295,7 @@ UC2_KERNEL(ExQueryNonVolatileSetting) {
       put32(0x58, 0x00400100);                  // video standard: NTSC-M
       std::memcpy(bytes + 0x68, "UTC", 4);      // standard / daylight time zone names
       std::memcpy(bytes + 0x6C, "UTC", 4);
-      put32(0x90, 1);                           // language: English
+      put32(0x90, xc_language());               // language: [game] language
       put32(0xBC, 1);                           // DVD region
     } break;
     default:

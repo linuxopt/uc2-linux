@@ -1,5 +1,6 @@
 #include "gpu/gfx_settings.h"
 
+#include <cmath>
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -59,6 +60,13 @@ GfxSettings load() {
   s.aspect = gr["aspect"].value_or(std::string("auto"));
   if (const char *e = std::getenv("UC2_ASPECT")) s.aspect = e;
   s.skip_boot_waits = t["game"]["skip_boot_waits"].value_or(true);
+  s.language = t["game"]["language"].value_or(std::string("en"));
+  if (s.language != "en" && s.language != "fr" && s.language != "de" && s.language != "es" && s.language != "it")
+    s.language = "en";
+  // [fov] horizontal: 90 (the launcher's default) is the game's own view.
+  s.fov = float(t["fov"]["horizontal"].value_or(90.0));
+  if (const char *e = std::getenv("UC2_FOV")) s.fov = float(std::atof(e));
+  s.fov = std::fabs(s.fov - 90.0f) < 0.01f ? 0.0f : std::clamp(s.fov, 60.0f, 130.0f);
   s.blood = t["gore"]["blood"].value_or(std::string("more"));
   s.model_detail = gr["model_detail"].value_or(std::string("max"));
   if (const char *e = std::getenv("UC2_MODEL_DETAIL")) s.model_detail = e;
