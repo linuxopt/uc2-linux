@@ -53,7 +53,7 @@ cmake --build "$rt_dir" --target uc2rt uc2-run -j "$(nproc)"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$appdir/usr/share/uc2-native/profiles"
 install -m755 "$cmake_dir/uc2-launcher" "$appdir/usr/bin/uc2-launcher"
-install -m755 "$repo/target/release/xrecomp" "$appdir/usr/bin/xrecomp"
+install -m755 "${CARGO_TARGET_DIR:-$repo/target}/release/xrecomp" "$appdir/usr/bin/xrecomp"
 install -m755 "$rt_dir/uc2-run" "$appdir/usr/bin/uc2-run"
 install -m755 "$rt_dir/libuc2rt.so" "$appdir/usr/lib/libuc2rt.so"
 # The header the lifted game code includes: the launcher builds the game from
@@ -74,8 +74,11 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 # fails on the host's system libs, so skip stripping.
 export NO_STRIP=1
 export PATH="$tools:$PATH"   # so linuxdeploy finds linuxdeploy-plugin-qt
+# QMAKE from the environment (the build container's Qt), else qmake6 from PATH.
+if [ -z "${QMAKE:-}" ]; then
+    QMAKE=$(command -v qmake6) || { echo "error: qmake6 not found in PATH (install Qt 6 development tools)" >&2; exit 1; }
+fi
 export QMAKE
-QMAKE=$(command -v qmake6) || { echo "error: qmake6 not found in PATH (install Qt 6 development tools)" >&2; exit 1; }
 export QML_SOURCES_PATHS="$repo/launcher/qml"
 # Where the plugin finds our own QML module (UC2Launcher/qmldir) so it does not report
 # "Missing qml module" for it.
@@ -112,13 +115,20 @@ if [ -f "$appdir/usr/plugins/platforms/libqwayland.so" ] || [ -f "$appdir/usr/pl
         for so in "$appdir/usr/plugins/$d"/*.so; do patchelf --set-rpath '$ORIGIN/../../lib' "$so"; done
     done
     libs=()
-    for l in libQt6WlShellIntegration.so.6 libQt6Svg.so.6; do
+    for l in libQt6WlShellIntegration.so.6 libQt6WaylandEglClientHwIntegration.so.6 libQt6OpenGL.so.6 libQt6Svg.so.6; do
         [ -e "$qt_libdir/$l" ] && libs+=(--library "$qt_libdir/$l")
     done
     for l in /usr/lib/libwayland-egl.so.1 /usr/lib64/libwayland-egl.so.1 /usr/lib/x86_64-linux-gnu/libwayland-egl.so.1; do
         [ -e "$l" ] && { libs+=(--library "$l"); break; }
     done
     "$tools/linuxdeploy-x86_64.AppImage" --appdir "$appdir" "${libs[@]}"
+fi
+
+# --- oldest systems --------------------------------------------------------------------
+# With UC2_MAX_GLIBC set (packaging/build-appimage-container.sh sets 2.35), no
+# file may need a newer glibc or GLIBCXX than that: neither is bundled.
+if [ -n "${UC2_MAX_GLIBC:-}" ]; then
+    "$here/check-glibc.sh" "$appdir"
 fi
 
 # --- pack ------------------------------------------------------------------------------
