@@ -9,6 +9,11 @@ Item {
     property string gameTitle: ""
     property string logoSource: ""
     property string xbeSha1: ""
+    property string discPath: ""
+    property string discNotice: ""
+    property string discError: ""
+    property bool discBusy: false
+    signal discChosen(string path)
     readonly property var tabs: ["Play", "Graphics", "Gameplay", "Controls", "Cheats", "Saves", "Online", "About"]
 
     Panel {
@@ -59,6 +64,11 @@ Item {
                 PlayTab {
                     name: root.gameTitle !== "" ? root.gameTitle : qsTr("Play")
                     logo: root.logoSource
+                    discPath: root.discPath
+                    discNotice: root.discNotice
+                    discError: root.discError
+                    discBusy: root.discBusy
+                    onDiscChosen: path => root.discChosen(path)
                 }
                 GraphicsTab {}
                 Placeholder { name: qsTr("Gameplay") }

@@ -1,3 +1,4 @@
+#include <QDir>
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -71,6 +72,43 @@ private slots:
         QVERIFY(!r.isEmpty());
         QCOMPARE(r["ok"].toBool(), false);
         QVERIFY(!r["error"].toString().isEmpty());
+    }
+
+    void movedDiscIsFoundByName() {
+        QTemporaryDir t;
+        const QString name = "Unreal Championship 2 (USA, Europe).iso";
+        const QString old = t.filePath("Downloads/" + name);  // where it was saved, gone now
+        QDir().mkpath(t.filePath("Downloads"));
+        QDir().mkpath(t.filePath("drive/games/uc2"));
+        QDir().mkpath(t.filePath("drive/.hidden"));
+        QDir().mkpath(t.filePath("drive/a/b/c/d"));
+        auto touch = [](const QString &p) { QFile f(p); QVERIFY(f.open(QIODevice::WriteOnly)); };
+        touch(t.filePath("drive/games/uc2/" + name));
+        const QStringList roots{t.filePath("Downloads"), t.filePath("drive")};
+        QCOMPARE(GameIdentifier::findMoved(old, roots), t.filePath("drive/games/uc2/" + name));
+
+        // Not deeper than asked, never in hidden folders, never the old path.
+        QVERIFY(GameIdentifier::findMoved(old, roots, 1).isEmpty());
+        QFile::remove(t.filePath("drive/games/uc2/" + name));
+        touch(t.filePath("drive/.hidden/" + name));
+        touch(t.filePath("drive/a/b/c/d/" + name));
+        QVERIFY(GameIdentifier::findMoved(old, roots).isEmpty());  // .hidden skipped, d is level 4
+        touch(old);
+        QVERIFY(GameIdentifier::findMoved(old, {t.filePath("Downloads")}).isEmpty());
+
+        // Typed or pasted paths: URLs, ~/, quotes and spaces.
+        const QString home = QDir::homePath();
+        QCOMPARE(GameIdentifier::normalizePath("  ~/Games/uc2.iso "), home + "/Games/uc2.iso");
+        QCOMPARE(GameIdentifier::normalizePath("'/a b/(c), d.iso'"), QString("/a b/(c), d.iso"));
+        QCOMPARE(GameIdentifier::normalizePath("\"/x/y.iso\""), QString("/x/y.iso"));
+        QCOMPARE(GameIdentifier::normalizePath("file:///a%20b/c.iso"), QString("/a b/c.iso"));
+        QCOMPARE(GameIdentifier::normalizePath("/a//b/../c.iso"), QString("/a/c.iso"));
+        QVERIFY(GameIdentifier::normalizePath("   ").isEmpty());
+
+        GameIdentifier id;
+        QVERIFY(id.exists(old));
+        QVERIFY(!id.exists(t.filePath("nope.iso")));
+        QVERIFY(!id.exists(""));
     }
 };
 

@@ -1,7 +1,6 @@
 import QtQuick
 import UC2Launcher
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 
 Item {
@@ -11,23 +10,13 @@ Item {
     property var identity: ({})
     property bool busy: false
     property string chosenPath: ""
+    // The saved disc image that is no longer there (moved or renamed).
+    property string missingPath: ""
     signal pathChosen(string path)
     signal continueClicked
 
     readonly property bool hasResult: identity.ok !== undefined
     readonly property bool supported: hasResult && identity.ok === true && identity.supported === true
-
-    FileDialog {
-        id: fileDialog
-        title: qsTr("Select your UC2 disc image")
-        nameFilters: [qsTr("Disc images (*.iso)"), qsTr("All files (*)")]
-        onAccepted: root.pathChosen(identifier.toLocalPath(selectedFile))
-    }
-    FolderDialog {
-        id: folderDialog
-        title: qsTr("Select your extracted UC2 disc folder")
-        onAccepted: root.pathChosen(identifier.toLocalPath(selectedFolder))
-    }
 
     Panel {
         anchors.centerIn: parent
@@ -49,48 +38,19 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Select your UC2 disc image or folder")
-                color: Theme.textDim
+                text: root.missingPath !== ""
+                      ? qsTr("Your disc image isn't at its saved place any more (moved or renamed?), and no copy turned up nearby. Select it again:")
+                      : qsTr("Type or paste the path to your own UC2 disc image, or browse for it. An extracted disc folder works too.")
+                color: root.missingPath !== "" ? Theme.bad : Theme.textDim
                 font.pixelSize: 16
                 wrapMode: Text.WordWrap
             }
 
-            RowLayout {
-                spacing: 12
-                Button {
-                    id: pick
-                    text: qsTr("Select your UC2 disc image or folder")
-                    onClicked: fileDialog.open()
-                    contentItem: Text {
-                        text: pick.text
-                        color: "#101010"
-                        font.pixelSize: 15
-                        font.bold: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: 6
-                        color: pick.down ? Qt.darker(Theme.accent, 1.2) : (pick.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent)
-                    }
-                }
-                Button {
-                    id: pickFolder
-                    text: qsTr("Folder…")
-                    onClicked: folderDialog.open()
-                    contentItem: Text {
-                        text: pickFolder.text
-                        color: Theme.text
-                        font.pixelSize: 15
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: 6
-                        color: pickFolder.hovered ? "#22ffffff" : "transparent"
-                        border.color: Theme.panelBorder
-                    }
-                }
+            DiscPicker {
+                Layout.fillWidth: true
+                path: root.chosenPath
+                busy: root.busy
+                onChosen: p => root.pathChosen(p)
             }
 
             // Status card

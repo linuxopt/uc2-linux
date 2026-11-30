@@ -9,6 +9,11 @@ Item {
     id: root
     property string name
     property string logo: ""
+    property string discPath: ""
+    property string discNotice: ""
+    property string discError: ""
+    property bool discBusy: false
+    signal discChosen(string path)
 
     Column {
         anchors.centerIn: parent
@@ -101,6 +106,35 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             color: Theme.textDim
             font.pixelSize: 14
+        }
+    }
+
+    // The disc the game plays from: each player picks their own UC2 disc
+    // image (or extracted folder). A new choice is checked before it is used.
+    Column {
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 16
+        spacing: 6
+        Text {
+            text: qsTr("Disc image")
+            color: Theme.textDim
+            font.pixelSize: 13
+        }
+        DiscPicker {
+            width: parent.width
+            path: root.discPath
+            busy: root.discBusy || game.running || builder.building
+            onChosen: p => root.discChosen(p)
+        }
+        Text {
+            width: parent.width
+            visible: text !== ""
+            text: root.discBusy ? qsTr("Checking disc…") : root.discError !== "" ? root.discError : root.discNotice
+            color: root.discError !== "" && !root.discBusy ? Theme.bad : root.discBusy ? Theme.textDim : Theme.good
+            font.pixelSize: 13
+            wrapMode: Text.Wrap
         }
     }
 }

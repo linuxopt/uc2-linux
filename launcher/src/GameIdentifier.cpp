@@ -1,5 +1,8 @@
 #include "GameIdentifier.h"
 
+#include <QSet>
+#include <QFileInfo>
+#include <QDir>
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -78,4 +81,61 @@ void GameIdentifier::onProcessFinished(int exitCode, QProcess::ExitStatus status
     if (!result.contains("ok")) result["ok"] = false;
     cleanup();
     emit finished(result);
+}
+
+bool GameIdentifier::exists(const QString &path) const { return !path.isEmpty() && QFileInfo::exists(path); }
+
+QString GameIdentifier::findMoved(const QString &oldPath, const QStringList &roots, int depth, int maxDirs) {
+    const QString name = QFileInfo(oldPath).fileName();
+    if (name.isEmpty()) return {};
+    QSet<QString> seen;
+    int visited = 0;
+    for (const QString &root : roots) {
+        // Breadth first, so a copy near the top of a root wins.
+        QList<QPair<QString, int>> queue{{QDir::cleanPath(root), 0}};
+        while (!queue.isEmpty() && visited < maxDirs) {
+            const auto [dir, level] = queue.takeFirst();
+            const QString canon = QFileInfo(dir).canonicalFilePath();
+            if (canon.isEmpty() || seen.contains(canon)) continue;
+            seen.insert(canon);
+            visited++;
+            const QString candidate = dir + "/" + name;
+            if (QFileInfo::exists(candidate) && QDir::cleanPath(candidate) != QDir::cleanPath(oldPath)) return candidate;
+            if (level >= depth) continue;
+            const QStringList subdirs = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+            for (const QString &d : subdirs) queue.append({dir + "/" + d, level + 1});
+        }
+    }
+    return {};
+}
+
+QString GameIdentifier::findMoved(const QString &oldPath) const {
+    const QString home = QDir::homePath();
+    const QString user = qEnvironmentVariable("USER");
+    QStringList roots;
+    QDir up(QFileInfo(oldPath).absolutePath());
+    for (int i = 0; i < 3; i++) {  // the old folder, then its parents
+        if (up.exists()) roots << up.path();
+        if (!up.cdUp()) break;
+    }
+    roots << home + "/Downloads" << home + "/Games";
+    for (const QString &mounts : {"/run/media/" + user, "/media/" + user, QString("/mnt")})
+        for (const QString &d : QDir(mounts).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) roots << mounts + "/" + d;
+    roots << home;
+    return findMoved(oldPath, roots);
+}
+
+QString GameIdentifier::normalizePath(const QString &typed) {
+    QString p = typed.trimmed();
+    if (p.size() >= 2 && ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith('\'') && p.endsWith('\''))))
+        p = p.mid(1, p.size() - 2).trimmed();
+    if (p.startsWith("file:")) p = QUrl(p).toLocalFile();
+    if (p == "~") p = QDir::homePath();
+    else if (p.startsWith("~/")) p = QDir::homePath() + p.mid(1);
+    return p.isEmpty() ? QString() : QDir::cleanPath(p);
+}
+
+QUrl GameIdentifier::folderUrlOf(const QString &path) const {
+    const QString dir = path.isEmpty() ? QString() : QFileInfo(path).absolutePath();
+    return QUrl::fromLocalFile(!dir.isEmpty() && QFileInfo(dir).isDir() ? dir : QDir::homePath());
 }
