@@ -16,6 +16,7 @@
 #include "GpuInfo.h"
 #include "LobbyClient.h"
 #include "SaveManager.h"
+#include "ShaderPrecompiler.h"
 #include "Settings.h"
 
 int main(int argc, char *argv[]) {
@@ -47,6 +48,7 @@ int main(int argc, char *argv[]) {
     GameIdentifier identifier;
     GameRunner game;
     GameBuilder builder;
+    ShaderPrecompiler shaders;
     GpuInfo gpuInfo;
     SaveManager saveManager;
     LobbyClient lobby;
@@ -57,6 +59,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("identifier", &identifier);
     engine.rootContext()->setContextProperty("game", &game);
     engine.rootContext()->setContextProperty("builder", &builder);
+    engine.rootContext()->setContextProperty("shaders", &shaders);
     engine.rootContext()->setContextProperty("artLogo", logoUrl);
     engine.rootContext()->setContextProperty("gpuInfo", &gpuInfo);
     engine.rootContext()->setContextProperty("saveManager", &saveManager);

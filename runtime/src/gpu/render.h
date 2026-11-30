@@ -5,9 +5,11 @@
 // submits it and shows the surface that was rendered. Without a display
 // (headless) every call does nothing.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 #include "gpu/kelvin.h"
+#include "log.h"
 
 namespace uc2rt::gpu::render {
 
@@ -25,6 +27,14 @@ void flip(const KelvinState &s);
 void zpass(bool on);
 void clear_report();
 bool report(uint32_t va);
+
+// uc2-run --precompile-shaders: brings the renderer up without the game and
+// builds every shader and pipeline earlier sessions used, translating them
+// again from the saved sources where this runtime build has none (after an
+// update), so play does not stall on them. `progress` gets (done, total).
+// False without a Vulkan device or with the shader cache off.
+UC2RT_API bool precompile(void (*progress)(size_t done, size_t total), size_t *pipelines, size_t *vertex,
+                          size_t *pixel);
 
 // Internal resolution multiplier (1 = the Xbox's own), from UC2_RES_SCALE.
 float scale();

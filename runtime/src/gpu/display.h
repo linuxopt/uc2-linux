@@ -17,7 +17,9 @@
 namespace uc2rt::display {
 
 // Opens the window (title, initial client size). False means headless.
-UC2RT_API bool init(const std::string &title, uint32_t width, uint32_t height);
+// `hidden`: a window that is never shown, with no input or audio (only the
+// Vulkan device is wanted: uc2-run --precompile-shaders).
+UC2RT_API bool init(const std::string &title, uint32_t width, uint32_t height, bool hidden = false);
 UC2RT_API bool headless();
 
 // Pumps window events until `done()` returns true. A close request ends the

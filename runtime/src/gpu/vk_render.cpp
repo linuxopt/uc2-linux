@@ -99,6 +99,13 @@ struct R {
   // vertex program / pixel shader key, the pipelines made (built again at
   // start-up), and the driver's pipeline cache. Empty dir: off.
   std::string cache;
+  // What every shader was made from (vertex program words, pixel combiner
+  // keys) and the pipelines made, in a folder that outlives runtime builds:
+  // after an update the shaders are translated again from these instead of
+  // being met one by one during play (precompile(), uc2-run
+  // --precompile-shaders). Empty: off.
+  std::string sources;
+  void (*progress)(size_t done, size_t total) = nullptr;
   VkPipelineCache vkcache = VK_NULL_HANDLE;
   bool vkcache_dirty = false, preloading = false;
   std::unordered_map<uint32_t, VkSampler> samplers;
@@ -758,9 +765,57 @@ VkPipeline pipeline(const PipeKey &k, VkShaderModule vsm, VkShaderModule fsm) {
   g.pipelines[h] = p;
   if (p && !g.cache.empty()) {
     g.vkcache_dirty = true;
-    if (!g.preloading) write_file(g.cache + "/pipelines.list", &k, sizeof k, true);
+    if (!g.preloading && !g.sources.empty()) write_file(g.sources + "/pipelines.list", &k, sizeof k, true);
   }
   return p;
+}
+
+// ---- Shader sources (survive runtime updates) ---------------------------------
+
+std::string source_file(char kind, uint64_t key) {
+  char name[32];
+  std::snprintf(name, sizeof name, "/%c%016llx.src", kind, (unsigned long long)key);
+  return g.sources + name;
+}
+
+// A vertex program's words, from `start` to its final instruction.
+void save_vertex_source(uint64_t key, const uint32_t *program, uint32_t start) {
+  if (g.sources.empty()) return;
+  const std::string path = source_file('v', key);
+  std::error_code ec;
+  if (std::filesystem::exists(path, ec)) return;
+  uint32_t end = start;
+  while (end < VSH_SLOTS && !(program[end * 4 + 3] & 1)) end++;
+  if (end >= VSH_SLOTS) return;
+  write_file(path, program + start * 4, (end - start + 1) * 16);
+}
+
+void save_pixel_source(uint64_t key, const psh::Key &k) {
+  if (g.sources.empty()) return;
+  const std::string path = source_file('p', key);
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) write_file(path, &k, sizeof k);
+}
+
+// A shader for `key`: this build's saved SPIR-V, else translated again from
+// its saved source (and the SPIR-V saved for next time).
+VkShaderModule module_for(char kind, uint64_t key) {
+  if (VkShaderModule m = cached_module(kind, key)) return m;
+  if (g.sources.empty()) return VK_NULL_HANDLE;
+  std::vector<char> src;
+  if (!read_file(source_file(kind, key), &src)) return VK_NULL_HANDLE;
+  if (kind == 'v') {
+    if (src.size() % 16 || src.size() / 16 > VSH_SLOTS) return VK_NULL_HANDLE;
+    std::vector<uint32_t> program(VSH_SLOTS * 4, 0);
+    std::memcpy(program.data(), src.data(), src.size());
+    uint64_t h = 0;
+    const std::string glsl = vsh::to_glsl(program.data(), 0, &h);
+    return glsl.empty() ? VK_NULL_HANDLE : compile(glsl, shaderc_vertex_shader, "vertex", 'v', key);
+  }
+  if (src.size() != sizeof(psh::Key)) return VK_NULL_HANDLE;
+  psh::Key k;
+  std::memcpy(&k, src.data(), sizeof k);
+  return compile(psh::to_glsl(k), shaderc_fragment_shader, "pixel", 'p', key);
 }
 
 // The cache folder belongs to this runtime build and GPU: shaders made by an
@@ -781,6 +836,18 @@ void open_shader_cache(const VkPhysicalDeviceProperties &props) {
   }
   g.cache = root + "/" + dir;
   std::filesystem::create_directories(g.cache, ec);
+  // Sources are kept across builds; only a change in what they store (the
+  // pipeline key, the pixel shader key, the program size) starts them anew.
+  char stag[96];
+  std::snprintf(stag, sizeof stag, "sources 1|%zu|%zu|%u", sizeof(PipeKey), sizeof(psh::Key), VSH_SLOTS);
+  char sdir[64];
+  std::snprintf(sdir, sizeof sdir, "shader-sources-%016llx", (unsigned long long)hash_bytes(stag, std::strlen(stag)));
+  for (const auto &e : std::filesystem::directory_iterator(root, ec)) {
+    const std::string n = e.path().filename().string();
+    if (n.rfind("shader-sources-", 0) == 0 && n != sdir) std::filesystem::remove_all(e.path(), ec);
+  }
+  g.sources = root + "/" + sdir;
+  std::filesystem::create_directories(g.sources, ec);
   std::vector<char> data;
   read_file(g.cache + "/pipelines.vkcache", &data);
   VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -798,22 +865,29 @@ void open_shader_cache(const VkPhysicalDeviceProperties &props) {
 void preload_pipelines() {
   if (g.cache.empty()) return;
   std::vector<char> list;
-  if (!read_file(g.cache + "/pipelines.list", &list)) return;
+  if (g.sources.empty() || !read_file(g.sources + "/pipelines.list", &list)) {
+    if (g.progress) g.progress(0, 0);
+    return;
+  }
   const auto t0 = std::chrono::steady_clock::now();
   g.preloading = true;
   size_t made = 0;
-  for (size_t off = 0; off + sizeof(PipeKey) <= list.size(); off += sizeof(PipeKey)) {
+  const size_t total = list.size() / sizeof(PipeKey);
+  for (size_t i = 0, off = 0; off + sizeof(PipeKey) <= list.size(); i++, off += sizeof(PipeKey)) {
     PipeKey k;
     std::memcpy(&k, list.data() + off, sizeof k);
-    VkShaderModule &vsm = g.vs[k.vs], &fsm = g.fs[k.fs];
-    if (!vsm) vsm = cached_module('v', k.vs);
-    if (!fsm) fsm = cached_module('p', k.fs);
-    if (!vsm) g.vs.erase(k.vs);
-    if (!fsm) g.fs.erase(k.fs);
+    if (g.progress && (i % 16 == 0 || i + 1 == total)) g.progress(i, total);
+    if (!g.vs.count(k.vs)) {
+      if (VkShaderModule m = module_for('v', k.vs)) g.vs[k.vs] = m;
+    }
+    if (!g.fs.count(k.fs)) {
+      if (VkShaderModule m = module_for('p', k.fs)) g.fs[k.fs] = m;
+    }
     if (!g.vs.count(k.vs) || !g.fs.count(k.fs)) continue;
     if (g.pipelines.count(hash_bytes(&k, sizeof k))) continue;
     if (pipeline(k, g.vs[k.vs], g.fs[k.fs])) made++;
   }
+  if (g.progress) g.progress(total, total);
   g.preloading = false;
   save_pipeline_cache();
   log("gpu: shader cache: %zu pipelines, %zu vertex and %zu pixel shaders ready in %.0f ms (%s)", made, g.vs.size(),
@@ -1536,6 +1610,7 @@ void draw(const KelvinState &s) {
         const std::string src = vsh::to_glsl(s.program, start, &vh);
         vsm = src.empty() ? VK_NULL_HANDLE : compile(src, shaderc_vertex_shader, "vertex", 'v', quick);
       }
+      if (vsm) save_vertex_source(quick, s.program, start);
       g.vs[quick] = vsm;
       if (std::getenv("UC2_GPU_DUMP_VSH")) log("gpu: vertex program at %u:\n%s", start, vsh::disassemble(s.program, start).c_str());
     }
@@ -1611,6 +1686,7 @@ void draw(const KelvinState &s) {
   } else {
     fsm = cached_module('p', ph);
     if (!fsm) fsm = compile(psh::to_glsl(pk), shaderc_fragment_shader, "pixel", 'p', ph);
+    if (fsm) save_pixel_source(ph, pk);
     g.fs[ph] = fsm;
     // UC2_GPU_PSH_LOG: the texture modes and combiner setup of each new pixel shader.
     static const bool psh_log = std::getenv("UC2_GPU_PSH_LOG") != nullptr;
@@ -1912,6 +1988,20 @@ void flip(const KelvinState &s) {
     g.collect_wait_ms = 0.0;
     g.collects = 0;
   }
+}
+
+// Brings the renderer up (device, shader cache) and with it builds every
+// pipeline earlier sessions made, translating shaders again where this build
+// has none saved; `progress` sees (done, total) as it goes.
+bool precompile(void (*progress)(size_t done, size_t total), size_t *pipelines, size_t *vertex, size_t *pixel) {
+  g.progress = progress;
+  const bool ok = init_once();
+  g.progress = nullptr;
+  if (ok) save_pipeline_cache();
+  if (pipelines) *pipelines = g.pipelines.size();
+  if (vertex) *vertex = g.vs.size();
+  if (pixel) *pixel = g.fs.size();
+  return ok && !g.cache.empty();
 }
 
 }  // namespace uc2rt::gpu::render

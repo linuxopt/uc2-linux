@@ -147,6 +147,43 @@ ScrollView {
             hint: qsTr("Keeps every shader the game has needed on disk and builds them all when the game starts, so effects don't stutter the first time they appear again. Stored in ~/.cache/uc2-native.")
             defaultValue: true
         }
+        // Precompile: every shader and pipeline the game has used on this
+        // computer, built now (and translated again after an update) so the
+        // game starts with all of them ready (ShaderPrecompiler).
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 16
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Label { text: qsTr("Precompile shaders"); color: Theme.text; font.pixelSize: 14 }
+                Label {
+                    Layout.fillWidth: true
+                    text: shaders.status !== "" ? shaders.status
+                          : qsTr("Builds every shader the game has used on this computer now, instead of while you play: do it after an update to avoid first-match stutter. New effects are still saved the first time they appear.")
+                    color: Theme.textDim
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+                ProgressBar {
+                    id: shaderBar
+                    Layout.fillWidth: true
+                    visible: shaders.running
+                    value: shaders.progress
+                    background: Rectangle { implicitHeight: 6; radius: 3; color: Theme.panelBorder }
+                    contentItem: Item {
+                        implicitHeight: 6
+                        Rectangle { width: shaderBar.visualPosition * parent.width; height: parent.height; radius: 3; color: Theme.accent }
+                    }
+                }
+            }
+            AccentButton {
+                objectName: "precompileShadersButton"
+                text: shaders.running ? qsTr("Cancel") : qsTr("Precompile shaders")
+                enabled: shaders.running || (!game.running && !builder.building && settings.get("graphics", "shader_cache", true))
+                onClicked: shaders.running ? shaders.cancel() : shaders.start()
+            }
+        }
 
         SectionTitle { text: qsTr("Texture packs") }
         SettingSwitch {

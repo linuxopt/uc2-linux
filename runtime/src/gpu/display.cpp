@@ -367,7 +367,7 @@ void barrier(VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags sr
 
 }  // namespace
 
-bool init(const std::string &title, uint32_t width, uint32_t height) {
+bool init(const std::string &title, uint32_t width, uint32_t height, bool hidden) {
   const char *hl = std::getenv("UC2_HEADLESS");
   if (hl && *hl && *hl != '0') return fail("UC2_HEADLESS is set");
   if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) return fail("no display");
@@ -376,7 +376,8 @@ bool init(const std::string &title, uint32_t width, uint32_t height) {
   // taskbar groups the game with the launcher under the menu's icon.
   SDL_SetAppMetadata("Unreal Championship 2", nullptr, "uc2-native");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) return fail(SDL_GetError());
-  g_window = SDL_CreateWindow(title.c_str(), int(width), int(height), SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+  g_window = SDL_CreateWindow(title.c_str(), int(width), int(height),
+                              SDL_WINDOW_VULKAN | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE));
   if (!g_window) return fail(SDL_GetError());
   // The title-bar icon: <data>/art/icon.bmp, made from the art the player
   // installs (never shipped); none, and the window keeps the default.
@@ -393,6 +394,7 @@ bool init(const std::string &title, uint32_t width, uint32_t height) {
     return false;
   }
   g_headless = false;
+  if (hidden) return true;
   read_refresh();
   apply_window_mode(gpu::gfx_settings().mode);
   input::init();
