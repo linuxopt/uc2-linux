@@ -6,6 +6,10 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QThread>
+#include <algorithm>
+#include <cmath>
+
+#include "LogTail.h"
 
 namespace {
 
@@ -70,7 +74,15 @@ QString GameBuilder::stamp(const GamePaths &p) {
     return QString::fromLatin1(h.result().toHex());
 }
 
-GameBuilder::GameBuilder(QObject *parent) : QObject(parent) { refresh(); }
+// Where the build's time goes, as shares of the bar: recompiling takes a few
+// seconds, compiling nearly all of it, linking a few seconds.
+constexpr double kLiftEnd = 0.05, kCompileEnd = 0.97;
+
+GameBuilder::GameBuilder(QObject *parent) : QObject(parent) {
+    m_ticker.setInterval(250);
+    connect(&m_ticker, &QTimer::timeout, this, &GameBuilder::tick);
+    refresh();
+}
 
 GameBuilder::~GameBuilder() { stopAll(); }
 
@@ -100,6 +112,37 @@ void GameBuilder::setProgress(double p) {
     emit progressChanged();
 }
 
+void GameBuilder::setError(const QString &why, const QString &details) {
+    if (why == m_error && details == m_errorDetails) return;
+    m_error = why;
+    m_errorDetails = details;
+    emit errorChanged();
+}
+
+void GameBuilder::clearError() { setError(QString(), QString()); }
+
+void GameBuilder::tick() {
+    if (!building()) return;
+    m_elapsed = int(m_clock.elapsed() / 1000);
+    const double t = m_stageClock.elapsed() / 1000.0;
+    // The steps without countable parts creep forward on time alone, never
+    // reaching their end, so the bar shows life without over-promising.
+    if (m_stage == Lift)
+        m_progress = kLiftEnd * (1 - std::exp(-t / 3.0));
+    else if (m_stage == Link)
+        m_progress = kCompileEnd + (0.995 - kCompileEnd) * (1 - std::exp(-t / 3.0));
+    // Time left: from the compile rate so far, once a few seconds of it are in.
+    if (m_stage == Compile && m_doneBytes > 0 && t >= 3) {
+        const double rate = m_doneBytes / t;  // bytes per second
+        m_remaining = int(std::ceil((m_totalBytes - m_doneBytes) / rate)) + 3;  // + linking
+    } else if (m_stage == Link) {
+        m_remaining = std::max(1, 3 - int(t));
+    } else if (m_stage == Lift) {
+        m_remaining = -1;
+    }
+    emit progressChanged();
+}
+
 void GameBuilder::appendLog(const QByteArray &text) {
     QFile f(m_paths.gameDir + "/build.log");
     if (f.open(QIODevice::Append)) f.write(text);
@@ -115,7 +158,7 @@ bool GameBuilder::build(const QString &isoPath) {
     if (building()) return false;
     m_paths = GamePaths::resolve();
     if (m_paths.gameLibOverridden) {
-        setStatus(tr("UC2_GAME_LIB is set: the game is built outside the launcher."));
+        setError(tr("UC2_GAME_LIB is set: the game is built outside the launcher."), QString());
         return false;
     }
     QString why;
@@ -134,9 +177,11 @@ bool GameBuilder::build(const QString &isoPath) {
                      "distribution's package manager, then try again.");
     }
     if (!why.isEmpty()) {
-        setStatus(why);
+        setStatus(QString());
+        setError(why, QString());
         return false;
     }
+    clearError();
 
     m_stamp = stamp(m_paths);
     QDir(m_paths.gameDir + "/gen").removeRecursively();
@@ -146,11 +191,19 @@ bool GameBuilder::build(const QString &isoPath) {
     appendLog("Building the game from " + isoPath.toUtf8() + "\n");
 
     m_stage = Lift;
+    m_detail = tr("Reading the disc and translating its program to C");
+    m_elapsed = 0;
+    m_remaining = -1;
+    m_clock.start();
+    m_stageClock.start();
+    m_ticker.start();
     emit buildingChanged();
-    setProgress(0.02);
+    m_progress = 0;
+    emit progressChanged();  // stage 1 starts, whatever the bar showed
     setStatus(tr("Recompiling the game's program…"));
 
-    QStringList args{"lift", isoPath, "-o", m_paths.gameDir + "/gen", "--check-ret"};
+    QStringList args{"lift", isoPath, "-o", m_paths.gameDir + "/gen", "--check-ret",
+                     "--shard", QString::number(kShardSize)};
     if (QFileInfo::exists(m_paths.hints)) args << "--hints" << m_paths.hints;
     m_single = new QProcess(this);
     connect(m_single, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
@@ -184,10 +237,17 @@ void GameBuilder::startCompile() {
     m_cc = compilerFor(m_cc.program, cflags);
     m_cc.flags << "-I" + m_paths.includeDir;
 
+    // Largest first: the big files start early, so no CPU is left with a
+    // long one at the end while the others wait.
     QDir dir(gen);
     m_sources.clear();
-    for (const QString &f : dir.entryList({"shard_*.c", "functions.c"}, QDir::Files, QDir::Name))
-        m_sources << dir.filePath(f);
+    m_sizes.clear();
+    m_totalBytes = m_doneBytes = 0;
+    for (const QFileInfo &fi : dir.entryInfoList({"shard_*.c", "functions.c"}, QDir::Files, QDir::Size)) {
+        m_sources << fi.filePath();
+        m_sizes << std::max<qint64>(1, fi.size());
+        m_totalBytes += m_sizes.last();
+    }
     if (m_sources.isEmpty()) {
         fail(tr("The recompiler wrote no code."));
         return;
@@ -196,18 +256,22 @@ void GameBuilder::startCompile() {
     m_nextSource = 0;
     m_compiled = 0;
     m_stage = Compile;
-    setProgress(0.2);
+    m_stageClock.start();
+    m_detail = tr("0 of %1 parts").arg(m_sources.size());
+    setProgress(kLiftEnd);
     setStatus(tr("Compiling the game (%1)…").arg(QFileInfo(m_cc.program).fileName()));
     const int jobs = qMax(1, QThread::idealThreadCount());
     for (int i = 0; i < jobs && m_nextSource < m_sources.size(); i++) compileNext();
 }
 
 void GameBuilder::compileNext() {
-    const QString src = m_sources.at(m_nextSource++);
+    const int index = m_nextSource++;
+    const QString src = m_sources.at(index);
     const QString obj = m_paths.gameDir + "/obj/" + QFileInfo(src).completeBaseName() + ".o";
     m_objects << obj;
     auto *proc = new QProcess(this);
     m_compiling << proc;
+    proc->setProperty("bytes", m_sizes.at(index));
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) compileDone(proc, -1, QProcess::CrashExit);
     });
@@ -226,7 +290,9 @@ void GameBuilder::compileDone(QProcess *proc, int exitCode, QProcess::ExitStatus
         return;
     }
     m_compiled++;
-    setProgress(0.2 + 0.75 * m_compiled / m_sources.size());
+    m_doneBytes += proc->property("bytes").toLongLong();
+    m_detail = tr("%1 of %2 parts").arg(m_compiled).arg(m_sources.size());
+    setProgress(kLiftEnd + (kCompileEnd - kLiftEnd) * double(m_doneBytes) / double(m_totalBytes));
     if (m_nextSource < m_sources.size())
         compileNext();
     else if (m_compiling.isEmpty())
@@ -235,6 +301,10 @@ void GameBuilder::compileDone(QProcess *proc, int exitCode, QProcess::ExitStatus
 
 void GameBuilder::startLink() {
     m_stage = Link;
+    m_stageClock.start();
+    m_detail = tr("Joining the parts into the game library");
+    setProgress(kCompileEnd);
+    emit progressChanged();  // the stage changed even when the bar is already there
     setStatus(tr("Linking the game…"));
     const QString tmp = m_paths.gameDir + "/uc2_game.so.tmp";
     QStringList args = m_cc.flags;
@@ -274,6 +344,9 @@ void GameBuilder::linkDone(int exitCode, QProcess::ExitStatus st) {
     appendLog("Built " + m_paths.gameLib.toUtf8() + "\n");
 
     m_stage = Idle;
+    m_ticker.stop();
+    m_detail.clear();
+    m_remaining = -1;
     setProgress(1);
     setStatus(QString());
     emit buildingChanged();
@@ -299,8 +372,12 @@ void GameBuilder::fail(const QString &why) {
     stopAll();
     QFile::remove(m_paths.gameDir + "/uc2_game.so.tmp");
     m_stage = Idle;
+    m_ticker.stop();
+    m_detail.clear();
+    m_remaining = -1;
     setProgress(0);
-    setStatus(tr("%1 Details: %2").arg(why, m_paths.gameDir + "/build.log"));
+    setStatus(QString());
+    setError(why, logTail(logPath(), 30, /*skipCommands=*/true));
     emit buildingChanged();
     refresh();
     emit finished(false);
@@ -311,6 +388,9 @@ void GameBuilder::cancel() {
     stopAll();
     QFile::remove(m_paths.gameDir + "/uc2_game.so.tmp");
     m_stage = Idle;
+    m_ticker.stop();
+    m_detail.clear();
+    m_remaining = -1;
     setProgress(0);
     setStatus(tr("Building was cancelled."));
     emit buildingChanged();

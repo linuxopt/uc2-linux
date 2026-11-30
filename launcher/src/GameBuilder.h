@@ -1,9 +1,11 @@
 #pragma once
+#include <QElapsedTimer>
 #include <QList>
 #include <QObject>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 #include "GamePaths.h"
 
@@ -20,13 +22,34 @@
 // runtime's hints. When any of them changes (an update of this app, or the
 // runtime found a new entry point while playing) the game needs building
 // again.
+//
+// Progress (for the Play tab): `stage` is 1 (recompile), 2 (compile) or 3
+// (link) of `stageCount`; `progress` is 0-1 over the whole build, weighted by
+// where the time goes (compiling is nearly all of it, by bytes of C);
+// `detail` says how far the current step is; `elapsed` and `remaining` are
+// seconds (`remaining` is -1 until there's enough to estimate from).
+// A failure sets `error` (one sentence) and `errorDetails` (the end of the
+// build log); `status` is only for progress and cancelling.
 class GameBuilder : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool building READ building NOTIFY buildingChanged)
     Q_PROPERTY(bool needed READ needed NOTIFY neededChanged)
     Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(int stage READ stage NOTIFY progressChanged)
+    Q_PROPERTY(int stageCount READ stageCount CONSTANT)
+    Q_PROPERTY(QString detail READ detail NOTIFY progressChanged)
+    Q_PROPERTY(int elapsed READ elapsed NOTIFY progressChanged)
+    Q_PROPERTY(int remaining READ remaining NOTIFY progressChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(QString errorDetails READ errorDetails NOTIFY errorChanged)
+    Q_PROPERTY(QString logPath READ logPath NOTIFY errorChanged)
 public:
+    // Functions per C file xrecomp writes for the launcher's builds: small
+    // files keep every CPU busy to the end and let the bar move steadily
+    // (about 270 files for UC2; 40% quicker on 24 threads than 500).
+    static constexpr int kShardSize = 50;
+
     // The compiler and its flags for the lifted C, from the recompiler's
     // flags (gen/cflags.txt). `program` is empty when no compiler was found.
     struct Compiler {
@@ -48,6 +71,14 @@ public:
     bool needed() const { return m_needed; }
     double progress() const { return m_progress; }
     QString status() const { return m_status; }
+    int stage() const { return int(m_stage); }
+    int stageCount() const { return 3; }
+    QString detail() const { return m_detail; }
+    int elapsed() const { return m_elapsed; }
+    int remaining() const { return m_remaining; }
+    QString error() const { return m_error; }
+    QString errorDetails() const { return m_errorDetails; }
+    QString logPath() const { return m_paths.gameDir + "/build.log"; }
 
     // Re-checks whether the game needs building (after an update, or after
     // the game ran and found new entry points).
@@ -55,12 +86,15 @@ public:
     // Starts building from `isoPath`; false (and status says why) when it can't.
     Q_INVOKABLE bool build(const QString &isoPath);
     Q_INVOKABLE void cancel();
+    // Hides the error box.
+    Q_INVOKABLE void clearError();
 
 signals:
     void buildingChanged();
     void neededChanged();
     void progressChanged();
     void statusChanged();
+    void errorChanged();
     void finished(bool ok);
 
 private:
@@ -68,6 +102,8 @@ private:
 
     void setStatus(const QString &s);
     void setProgress(double p);
+    void setError(const QString &why, const QString &details);
+    void tick();  // every 250 ms while building: time, estimates, smooth steps
     void fail(const QString &why);
     void startProcess(QProcess *proc, const QString &program, const QStringList &args);
     void liftDone(int exitCode, QProcess::ExitStatus st);
@@ -84,6 +120,13 @@ private:
     bool m_needed = true;
     double m_progress = 0;
     QString m_status;
+    QString m_detail;
+    QString m_error, m_errorDetails;
+    int m_elapsed = 0, m_remaining = -1;
+    QTimer m_ticker;
+    QElapsedTimer m_clock, m_stageClock;
+    qint64 m_totalBytes = 0, m_doneBytes = 0;
+    QList<qint64> m_sizes;  // bytes of each source, in m_sources order
     QString m_stamp;
     Compiler m_cc;
     QStringList m_sources, m_objects;

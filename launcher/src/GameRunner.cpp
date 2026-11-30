@@ -5,6 +5,7 @@
 #include <QStandardPaths>
 
 #include "GamePaths.h"
+#include "LogTail.h"
 
 GameRunner::Command GameRunner::command(const QString &isoPath, bool mangohud, const QVariantMap &online) {
     Command c;
@@ -56,13 +57,24 @@ void GameRunner::setStatus(const QString &s) {
     emit statusChanged();
 }
 
+void GameRunner::setError(const QString &why, const QString &details) {
+    if (why == m_error && details == m_errorDetails) return;
+    m_error = why;
+    m_errorDetails = details;
+    emit errorChanged();
+}
+
+void GameRunner::clearError() { setError(QString(), QString()); }
+
 bool GameRunner::play(const QString &isoPath, bool mangohud, const QVariantMap &online) {
     if (m_proc) return false;
     const Command c = command(isoPath, mangohud, online);
     if (!c.error.isEmpty()) {
-        setStatus(c.error);
+        setStatus(QString());
+        setError(c.error, QString());
         return false;
     }
+    clearError();
     QDir().mkpath(QFileInfo(c.logPath).absolutePath());
     m_logPath = c.logPath;
     m_startFailed = false;
@@ -90,12 +102,13 @@ bool GameRunner::play(const QString &isoPath, bool mangohud, const QVariantMap &
 void GameRunner::onFinished(int exitCode, QProcess::ExitStatus st) {
     if (!m_proc) return;
     const bool crashed = st == QProcess::CrashExit || exitCode != 0;
+    setStatus(QString());
     if (m_startFailed)
-        setStatus(tr("The game couldn't start: %1").arg(m_proc->errorString()));
+        setError(tr("The game couldn't start: %1").arg(m_proc->errorString()), QString());
+    else if (st == QProcess::CrashExit)
+        setError(tr("The game crashed."), logTail(m_logPath, 30));
     else if (crashed)
-        setStatus(tr("The game stopped with an error (exit %1). Its log: %2").arg(exitCode).arg(m_logPath));
-    else
-        setStatus(QString());
+        setError(tr("The game stopped with an error (exit code %1).").arg(exitCode), logTail(m_logPath, 30));
     m_proc->disconnect(this);
     m_proc->deleteLater();
     m_proc = nullptr;

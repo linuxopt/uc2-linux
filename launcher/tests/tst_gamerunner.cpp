@@ -117,14 +117,28 @@ private slots:
         QVERIFY(fin.wait(10000));
         QCOMPARE(fin.first().at(0).toInt(), 3);
         QCOMPARE(fin.first().at(1).toBool(), true);
-        QVERIFY(g.status().contains("last-run.log"));
+        QVERIFY2(g.error().contains("exit code 3"), qPrintable(g.error()));
+        QVERIFY(g.logPath().endsWith("last-run.log"));
+        QVERIFY(g.status().isEmpty());
+        // The box shows the end of the game's log.
+        QFile log(g.logPath());
+        QVERIFY(log.open(QIODevice::WriteOnly));
+        log.write("boot\nerror: something broke\n");
+        log.close();
+        QSignalSpy fin2(&g, &GameRunner::finished);
+        QVERIFY(g.play(iso, false));
+        QVERIFY(g.error().isEmpty());  // a new run clears the old error
+        QVERIFY(fin2.wait(10000));
+        QCOMPARE(g.errorDetails(), QString("boot\nerror: something broke"));
+        g.clearError();
+        QVERIFY(g.error().isEmpty() && g.errorDetails().isEmpty());
     }
 
     void cantStartSaysWhy() {
         GameRunner g;
         QVERIFY(!g.play(dir.filePath("nope.iso"), false));
         QVERIFY(!g.running());
-        QVERIFY(!g.status().isEmpty());
+        QVERIFY(!g.error().isEmpty());
     }
 };
 

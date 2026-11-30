@@ -5,6 +5,7 @@
 #include <QtTest>
 
 #include "GameBuilder.h"
+#include "LogTail.h"
 
 // Stand-ins for the tools. The fake xrecomp writes a tiny lift (flags and
 // three sources) and records its arguments; the fake compiler records each
@@ -24,6 +25,8 @@ static const QByteArray kFakeXrecomp =
     "mkdir -p \"$out\"\n"
     "printf -- '-std=c11\\n-O1\\n-fPIC\\n-ffp-model=strict\\n' > \"$out/cflags.txt\"\n"
     "for s in shard_0000 shard_0001 functions; do echo 'int x;' > \"$out/$s.c\"; done\n"
+    "echo 'int y;' >> \"$out/shard_0001.c\"\n"
+    "echo 'lift: something went wrong'\n"
     "exit ${FAKE_LIFT_EXIT:-0}\n";
 
 static const QByteArray kFakeCc =
@@ -94,7 +97,8 @@ private slots:
         GameBuilder b;
         QVERIFY(!b.build(iso));
         QVERIFY(!b.building());
-        QVERIFY(b.status().contains("clang"));
+        QVERIFY(b.error().contains("clang"));
+        QVERIFY(b.status().isEmpty());
     }
 
     void missingPiecesAreReported() {
@@ -102,17 +106,32 @@ private slots:
         QVERIFY(!b.build(dir.filePath("nope.iso")));
         qputenv("UC2_INCLUDE", dir.filePath("no-include").toUtf8());
         QVERIFY(!b.build(iso));
-        QVERIFY(b.status().contains("headers"));
+        QVERIFY(b.error().contains("headers"));
+        b.clearError();
+        QVERIFY(b.error().isEmpty());
     }
 
     void buildsLiftsCompilesLinks() {
         GameBuilder b;
         QVERIFY(b.needed());
         QSignalSpy fin(&b, &GameBuilder::finished);
+        QSignalSpy prog(&b, &GameBuilder::progressChanged);
+        QList<int> stages;
+        QStringList details;
+        connect(&b, &GameBuilder::progressChanged, this, [&] {
+            if (stages.isEmpty() || stages.last() != b.stage()) stages << b.stage();
+            if (!b.detail().isEmpty() && (details.isEmpty() || details.last() != b.detail())) details << b.detail();
+        });
         QVERIFY(b.build(iso));
         QVERIFY(b.building());
+        QCOMPARE(b.stage(), 1);
+        QCOMPARE(b.stageCount(), 3);
         QVERIFY(!b.build(iso));  // one build at a time
         QVERIFY(fin.wait(20000));
+        // Recompile, compile, link, in order, counting the parts.
+        QCOMPARE(stages.mid(0, 3), (QList<int>{1, 2, 3}));
+        QVERIFY2(details.contains("3 of 3 parts"), qPrintable(details.join(" | ")));
+        QVERIFY(b.error().isEmpty());
         QCOMPARE(fin.first().at(0).toBool(), true);
         QVERIFY(!b.building());
         QVERIFY2(b.status().isEmpty(), qPrintable(b.status()));
@@ -124,10 +143,12 @@ private slots:
         QCOMPARE(a.value(1), iso);
         QCOMPARE(a.value(3), data + "/game/gen");
         QVERIFY(!a.contains("--hints"));  // none recorded yet
+        QCOMPARE(a.value(a.indexOf("--shard") + 1), QString::number(GameBuilder::kShardSize));
 
-        // Three compiles with the runtime headers, then one link.
+        // Three compiles with the runtime headers, largest file first, then one link.
         const QStringList calls = readAll(cclog).split('\n', Qt::SkipEmptyParts);
         QCOMPARE(calls.size(), 4);
+        QVERIFY(calls[0].contains("shard_0001.c"));
         for (int i = 0; i < 3; i++) {
             QVERIFY(calls[i].contains(" -c "));
             QVERIFY(calls[i].contains("-I" + inc));
@@ -173,7 +194,13 @@ private slots:
         QVERIFY(b.build(iso));
         QVERIFY(fin.wait(20000));
         QCOMPARE(fin.first().at(0).toBool(), false);
-        QVERIFY(b.status().contains("build.log"));
+        QVERIFY(b.error().contains("Recompiling"));
+        // The box gets the end of the log, without the long command lines.
+        QVERIFY2(b.errorDetails().contains("lift: something went wrong"), qPrintable(b.errorDetails()));
+        QVERIFY(!b.errorDetails().contains("$ "));
+        QCOMPARE(b.logPath(), data + "/game/build.log");
+        QVERIFY(b.status().isEmpty());
+        QCOMPARE(b.progress(), 0.0);
         QVERIFY(b.needed());
         QVERIFY(!QFileInfo::exists(data + "/game/uc2_game.so"));
     }
@@ -185,8 +212,29 @@ private slots:
         QVERIFY(b.build(iso));
         QVERIFY(fin.wait(20000));
         QCOMPARE(fin.first().at(0).toBool(), false);
-        QVERIFY(b.status().contains("Compiling"));
+        QVERIFY(b.error().contains("Compiling"));
         QVERIFY(!QFileInfo::exists(data + "/game/uc2_game.so"));
+    }
+
+    void cancelSaysSoWithoutAnError() {
+        GameBuilder b;
+        QVERIFY(b.build(iso));
+        b.cancel();
+        QVERIFY(!b.building());
+        QVERIFY(b.error().isEmpty());
+        QVERIFY(b.status().contains("cancelled"));
+    }
+
+    void logTailKeepsTheLastLines() {
+        const QString p = dir.filePath("tail.log");
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("one\n$ cc -c a.c\ntwo\n\nthree\r\nfour\n");
+        f.close();
+        QCOMPARE(logTail(p, 2), QString("three\nfour"));
+        QCOMPARE(logTail(p, 3, true), QString("two\nthree\nfour"));
+        QCOMPARE(logTail(p, 10, true), QString("one\ntwo\nthree\nfour"));
+        QVERIFY(logTail(dir.filePath("missing.log"), 5).isEmpty());
     }
 
     void builtElsewhereIsLeftAlone() {

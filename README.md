@@ -140,8 +140,17 @@ time the game starts.
 
 ### Play
 Shows your disc, whether the game is built, and the **Play** button. When the
-build is out of date it offers **Build the game** with a progress bar. A log of
-the build is kept in `<data>/game/build.log`. You can change the disc image here at
+build is out of date it offers **Build the game**. While it builds, a progress
+panel shows which of the three steps is running (recompile → compile → link), the
+overall percentage, how many of the game's parts are compiled, the time so far
+and an estimate of the time left, with a Cancel button.
+
+If something goes wrong (the build fails, or the game can't start or stops with an
+error), an **error box** on the Play tab says what happened. **Show details**
+reveals the last lines of the log, **Open log** opens the whole file, and **Copy
+details** puts the message, the log's location and those lines on the clipboard,
+ready for a bug report. The build's log is `<data>/game/build.log`; the game's is
+`<data>/logs/last-run.log`. You can change the disc image here at
 any time, and if the image has moved, the launcher looks for it nearby and
 otherwise asks you to pick it again.
 
