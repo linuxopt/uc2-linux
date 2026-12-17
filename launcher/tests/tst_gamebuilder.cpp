@@ -77,6 +77,7 @@ private slots:
         qputenv("UC2_CC", (bin + "/fake-cc").toUtf8());
         qputenv("UC2_PROFILES", dir.filePath("profiles").toUtf8());
         qunsetenv("UC2_GAME_LIB");
+        qunsetenv("UC2_TOOLCHAIN");
         qputenv("FAKE_ARGS_OUT", args.toUtf8());
         qputenv("FAKE_CC_LOG", cclog.toUtf8());
         qunsetenv("FAKE_LIFT_EXIT");
@@ -89,6 +90,76 @@ private slots:
         QCOMPARE(gcc.flags, (QStringList{"-std=c11", "-O2", "-fPIC", "-ffp-contract=off", "-frounding-math"}));
         const auto clang = GameBuilder::compilerFor("/usr/bin/clang-19", cflags);
         QCOMPARE(clang.flags, (QStringList{"-std=c11", "-O2", "-fPIC", "-ffp-model=strict"}));
+    }
+
+    // A toolchain directory as packaging/build-toolchain.sh lays it out, with
+    // the fake compiler as its clang.
+    QString makeToolchain(const QString &name, bool complete = true) {
+        const QString tc = dir.filePath(name);
+        QDir().mkpath(tc + "/bin");
+        QDir().mkpath(tc + "/lib/clang/18/include");
+        QDir().mkpath(tc + "/sysroot/lib");
+        QDir().mkpath(tc + "/sysroot/usr/include");
+        writeExe(tc + "/bin/clang", kFakeCc);
+        writeExe(tc + "/bin/ld.lld", "exit 0\n");
+        for (const char *f : {"/lib/clang/18/include/stddef.h", "/sysroot/lib/libc.so.6", "/sysroot/usr/include/string.h",
+                              "/VERSION"})
+            QFile(tc + f).open(QIODevice::WriteOnly);
+        if (!complete) QFile::remove(tc + "/sysroot/lib/libc.so.6");
+        return tc;
+    }
+
+    void bundledToolchainIsUsedBeforeAnythingOnPath() {
+        const QString tc = makeToolchain("tc");
+        qunsetenv("UC2_CC");
+        qputenv("UC2_TOOLCHAIN", tc.toUtf8());
+        GameBuilder b;
+        QSignalSpy fin(&b, &GameBuilder::finished);
+        QVERIFY(b.build(iso));
+        QVERIFY(fin.wait(20000));
+        QVERIFY2(b.error().isEmpty(), qPrintable(b.error()));
+        const QStringList calls = readAll(cclog).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(calls.size(), 4);
+        // Compiles see only clang's headers and the sysroot, at the flags of the lift.
+        const QString inc = " -isystem " + tc + "/lib/clang/18/include -isystem " + tc + "/sysroot/usr/include";
+        for (int i = 0; i < 3; i++) {
+            QVERIFY2(calls[i].contains("-nostdinc" + inc), qPrintable(calls[i]));
+            QVERIFY(calls[i].contains("--target=x86_64-unknown-linux-gnu"));
+            QVERIFY(calls[i].contains("-ffp-model=strict"));  // clang's, as for a system clang
+        }
+        // The link uses lld, no system libc, and the stub library.
+        QVERIFY2(calls[3].contains("-nostdlib -fuse-ld=lld " + tc + "/sysroot/lib/libc.so.6"), qPrintable(calls[3]));
+        QVERIFY(!calls[3].contains("-nostdinc"));
+        QVERIFY(QFileInfo::exists(data + "/game/uc2_game.so"));
+    }
+
+    void explicitCompilerBeatsTheBundledOne() {
+        qunsetenv("UC2_CC");
+        qputenv("UC2_TOOLCHAIN", makeToolchain("tc").toUtf8());
+        const auto cc = GameBuilder::findCompiler({}, qEnvironmentVariable("UC2_TOOLCHAIN"));
+        QCOMPARE(cc.program, qEnvironmentVariable("UC2_TOOLCHAIN") + "/bin/clang");
+        qputenv("UC2_CC", (bin + "/fake-cc").toUtf8());
+        const auto over = GameBuilder::findCompiler({}, qEnvironmentVariable("UC2_TOOLCHAIN"));
+        QCOMPARE(over.program, bin + "/fake-cc");
+        QVERIFY(over.compileFlags.isEmpty() && over.linkFlags.isEmpty());
+    }
+
+    void incompleteToolchainIsIgnored() {
+        QVERIFY(GameBuilder::bundledClang(makeToolchain("half", false)).isEmpty());
+        QVERIFY(GameBuilder::bundledClang(dir.filePath("nowhere")).isEmpty());
+        QVERIFY(GameBuilder::bundledClang(QString()).isEmpty());
+    }
+
+    void anotherToolchainMeansBuildingAgain() {
+        const QString tc = makeToolchain("tc");
+        qputenv("UC2_TOOLCHAIN", tc.toUtf8());
+        const GamePaths p = GamePaths::resolve();
+        const QString before = GameBuilder::stamp(p);
+        QFile v(tc + "/VERSION");
+        QVERIFY(v.open(QIODevice::WriteOnly));
+        v.write("clang version 19\n");
+        v.close();
+        QVERIFY(GameBuilder::stamp(p) != before);
     }
 
     void noCompilerSaysWhatToInstall() {

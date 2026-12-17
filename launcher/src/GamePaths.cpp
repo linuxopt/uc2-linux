@@ -21,6 +21,7 @@ GamePaths GamePaths::resolve() {
     p.xrecomp = envOr("UC2_XRECOMP", bin + "/xrecomp");
     p.includeDir = envOr("UC2_INCLUDE", QDir::cleanPath(bin + "/../include"));
     p.runtimeLib = envOr("UC2_RUNTIME_LIB", QDir::cleanPath(bin + "/../lib/libuc2rt.so"));
+    p.toolchainDir = envOr("UC2_TOOLCHAIN", QDir::cleanPath(bin + "/../lib/uc2-toolchain"));
     p.dataDir = envOr("UC2_DATA_DIR",
                       QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/uc2-native");
     p.gameDir = p.dataDir + "/game";

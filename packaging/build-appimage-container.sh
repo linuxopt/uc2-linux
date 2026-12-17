@@ -10,6 +10,10 @@
 # downloads: Ubuntu packages, clang 18, Rust, Qt 6.8, SDL 3, shaderc sources)
 # and rebuilt when the Containerfile changes. Container builds keep their own
 # cache in $UC2_BUILD_DIR/container, apart from builds on this machine.
+#
+# The AppImage carries its own clang + lld (packaging/build-toolchain.sh builds
+# them from the LLVM source; about 20 minutes the first time, then cached).
+# UC2_NO_TOOLCHAIN=1 leaves them out, for quick builds that don't need them.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -39,5 +43,5 @@ podman run --rm --userns=keep-id \
     -v "$repo:/src" -v "$build:/build" -w /src \
     -e HOME=/build/home -e UC2_BUILD_DIR=/build \
     -e CARGO_HOME=/build/cargo-home -e CARGO_TARGET_DIR=/build/cargo-target \
-    -e UC2_MAX_GLIBC=2.35 -e UC2_MAX_GLIBCXX=3.4.30 \
+    -e UC2_MAX_GLIBC=2.35 -e UC2_MAX_GLIBCXX=3.4.30 ${UC2_NO_TOOLCHAIN:+-e UC2_NO_TOOLCHAIN=1} \
     "$image" bash packaging/build-appimage.sh

@@ -1,8 +1,10 @@
+#include <QDebug>
 #include <QDir>
 #include <QFileInfo>
 #include <QFont>
 #include <QIcon>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -53,6 +55,28 @@ int main(int argc, char *argv[]) {
     SaveManager saveManager;
     LobbyClient lobby;
     qmlRegisterUncreatableType<LobbyClient>("UC2Launcher", 1, 0, "LobbyClient", "use the lobby context property");
+
+    // Headless build, for checking the packaged app (packaging/test-appimage-
+    // toolchain.sh): UC2_LAUNCHER_BUILD_ISO=<disc image> builds the game as
+    // the Play tab's button does, prints the result and exits (0 on success).
+    const QString buildIso = qEnvironmentVariable("UC2_LAUNCHER_BUILD_ISO");
+    if (!buildIso.isEmpty()) {
+        QObject::connect(&builder, &GameBuilder::finished, &app, [&](bool ok) {
+            if (ok) {
+                qInfo().noquote() << "built" << GamePaths::resolve().gameLib;
+            } else {
+                qCritical().noquote() << builder.error() << "\n" << builder.errorDetails();
+            }
+            QCoreApplication::exit(ok ? 0 : 1);
+        });
+        QTimer::singleShot(0, &app, [&] {
+            if (!builder.build(buildIso)) {
+                qCritical().noquote() << builder.error();
+                QCoreApplication::exit(1);
+            }
+        });
+        return app.exec();
+    }
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("settings", &settings);

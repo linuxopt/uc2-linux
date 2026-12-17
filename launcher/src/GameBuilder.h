@@ -11,7 +11,8 @@
 
 // Builds the game from the player's own disc image, on their machine:
 //   1. xrecomp lifts the disc's program to C (<game folder>/gen),
-//   2. the system C compiler (clang, else gcc) compiles it in parallel,
+//   2. a C compiler (the AppImage's own clang, else the system's clang or
+//      gcc) compiles it in parallel,
 //   3. it is linked against the runtime into <game folder>/uc2_game.so.
 // Nothing derived from the disc leaves the data folder; the lifted C and the
 // objects are deleted once the library is built (the log stays in
@@ -52,14 +53,28 @@ public:
 
     // The compiler and its flags for the lifted C, from the recompiler's
     // flags (gen/cflags.txt). `program` is empty when no compiler was found.
+    //
+    // `flags` go to every compile and the link; `compileFlags` and
+    // `linkFlags` only to those. The latter two are empty for a system
+    // compiler. For the bundled toolchain (`toolchain` is its directory) they
+    // keep it off the system's headers and C library: compiling uses only
+    // clang's own headers and the toolchain's sysroot; linking uses lld and
+    // the sysroot's stub libc.so.6 (what the game imports from libc is
+    // resolved by the player's glibc when it runs).
     struct Compiler {
-        QString program;
-        QStringList flags;
+        QString program, toolchain;
+        QStringList flags, compileFlags, linkFlags;
     };
-    // UC2_CC names the compiler; else clang, else gcc from PATH. Optimisation
-    // becomes -O2; gcc gets its equivalents of clang-only flags.
-    static Compiler findCompiler(const QStringList &cflags);
-    static Compiler compilerFor(const QString &program, const QStringList &cflags);
+    // UC2_CC names the compiler; else the bundled toolchain (GamePaths::
+    // toolchainDir) when it is complete; else clang, else gcc from PATH.
+    // Optimisation becomes -O2; gcc gets its equivalents of clang-only flags.
+    static Compiler findCompiler(const QStringList &cflags, const QString &toolchainDir = QString());
+    // `toolchainDir` non-empty: `program` is that toolchain's clang.
+    static Compiler compilerFor(const QString &program, const QStringList &cflags,
+                                const QString &toolchainDir = QString());
+    // The toolchain's clang when `toolchainDir` holds a complete toolchain
+    // (clang, ld.lld, clang's headers, the sysroot), else empty.
+    static QString bundledClang(const QString &toolchainDir);
 
     // What the game library would be built with now (hex SHA-256).
     static QString stamp(const GamePaths &p);

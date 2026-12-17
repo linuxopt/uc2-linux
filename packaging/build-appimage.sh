@@ -17,6 +17,8 @@ mkdir -p "$tools" "$root"
 # --- tools: download missing ones (R51), verify sha256 against tools.lock --------------
 while read -r name url sha || [ -n "$name" ]; do
     case "$name" in ''|'#'*) continue ;; esac
+    # UC2_NO_TOOLCHAIN=1: quick builds without the bundled C toolchain (below).
+    case "$name" in llvm-project-*) [ -n "${UC2_NO_TOOLCHAIN:-}" ] && continue ;; esac
     f=$tools/$name
     fresh=0
     if [ ! -f "$f" ]; then
@@ -34,7 +36,7 @@ while read -r name url sha || [ -n "$name" ]; do
         if [ "$fresh" = 1 ]; then rm -f "$f"; echo "  (removed fresh download)" >&2; fi
         exit 1
     fi
-    chmod +x "$f"
+    case "$name" in *.AppImage) chmod +x "$f" ;; esac
 done < "$here/tools.lock"
 
 # --- build -----------------------------------------------------------------------------
@@ -122,6 +124,16 @@ if [ -f "$appdir/usr/plugins/platforms/libqwayland.so" ] || [ -f "$appdir/usr/pl
         [ -e "$l" ] && { libs+=(--library "$l"); break; }
     done
     "$tools/linuxdeploy-x86_64.AppImage" --appdir "$appdir" "${libs[@]}"
+fi
+
+# --- C toolchain (R64) -----------------------------------------------------------------
+# clang + lld and a minimal sysroot, so the launcher can build the game where the
+# system has no compiler (SteamOS). Built once from the pinned LLVM source (cached in
+# $root/toolchain), added after linuxdeploy: it is no one's dependency to resolve.
+# Its executables need nothing but glibc, and check-glibc.sh below covers them.
+if [ -z "${UC2_NO_TOOLCHAIN:-}" ]; then
+    "$here/build-toolchain.sh" "$tools/llvm-project-18.1.8.src.tar.xz" "$root/toolchain"
+    cp -r "$root/toolchain/uc2-toolchain" "$appdir/usr/lib/uc2-toolchain"
 fi
 
 # --- oldest systems --------------------------------------------------------------------

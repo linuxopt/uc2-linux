@@ -1,4 +1,4 @@
-# M0–M1 decisions (rulings R1–R62)
+# M0–M1 decisions (rulings R1–R64)
 
 Every judgment call made while executing the M0–M1 plan, with the reason and what it costs if wrong. Format: what was decided — why — cost if wrong. Later rulings supersede earlier ones where noted (R56 supersedes R47's cost line).
 
@@ -60,6 +60,7 @@ Every judgment call made while executing the M0–M1 plan, with the reason and w
 - **R60:** final fix wave also commits packaging/test-check-no-game-data.sh (Task 5 deferred minor) — cheap regression protection for the guard.
 - **R61:** accept IndirectJump keeping the exit contract (status flags dead unless flags_live_out) rather than all-live — indirect jumps out of a function are vcall thunks/dispatch that never pass flags under the MSVC ABI; all-live adds 157 spurious hits — cost if wrong: an unresolved intra-function computed jump that passes flags miscompiles silently (none observed).
 - **R62:** accept the literal "not a terminator" veto also covering seeds right after call/jcc — 0 such vetoes on this disc — cost if wrong: a data-referenced function placed directly after a noreturn call would be dropped (other discs/profiles only).
+- **R64:** the AppImage bundles its own C toolchain (docs/notes/m5-launcher-build.md, "The compiler"): clang 18.1.8 + lld built from the pinned LLVM source for X86 only (clang and lld sharing libLLVM and libclang-cpp), a sysroot of just the glibc headers `guest.h` needs and a stub libc.so.6 to link against, in `usr/lib/uc2-toolchain`; GameBuilder uses it after UC2_CC and before PATH, and its VERSION is in the build stamp — SteamOS has no compiler and a read-only root, and Ubuntu's clang packages (libLLVM + libclang-cpp + libicu, about 210 MB uncompressed) would have doubled the AppImage — cost if wrong: AppImage +30 MB (47.5 to 78.1), a 25-minute first AppImage build (cached after), a pinned LLVM version to bump by hand, and glibc's LGPL headers redistributed in the AppImage.
 
 ## Open minor items carried into M2
 

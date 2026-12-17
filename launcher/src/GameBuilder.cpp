@@ -38,9 +38,37 @@ QString profilesDir(const GamePaths &p) {
 
 }  // namespace
 
-GameBuilder::Compiler GameBuilder::compilerFor(const QString &program, const QStringList &cflags) {
+// clang's own headers in the toolchain (lib/clang/<version>/include), or empty.
+static QString resourceIncludeDir(const QString &toolchainDir) {
+    const QDir clangLib(toolchainDir + "/lib/clang");
+    for (const QString &v : clangLib.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        const QString inc = clangLib.filePath(v) + "/include";
+        if (QFileInfo::exists(inc + "/stddef.h")) return inc;
+    }
+    return {};
+}
+
+QString GameBuilder::bundledClang(const QString &toolchainDir) {
+    if (toolchainDir.isEmpty()) return {};
+    const QString clang = toolchainDir + "/bin/clang";
+    if (!QFileInfo(clang).isExecutable() || !QFileInfo(toolchainDir + "/bin/ld.lld").isExecutable()) return {};
+    if (resourceIncludeDir(toolchainDir).isEmpty()) return {};
+    if (!QFileInfo::exists(toolchainDir + "/sysroot/lib/libc.so.6")) return {};
+    if (!QFileInfo::exists(toolchainDir + "/sysroot/usr/include/string.h")) return {};
+    return clang;
+}
+
+GameBuilder::Compiler GameBuilder::compilerFor(const QString &program, const QStringList &cflags,
+                                               const QString &toolchainDir) {
     Compiler c;
     c.program = program;
+    if (!toolchainDir.isEmpty()) {
+        c.toolchain = toolchainDir;
+        c.flags << "--target=x86_64-unknown-linux-gnu";
+        c.compileFlags << "-nostdinc" << "-isystem" << resourceIncludeDir(toolchainDir) << "-isystem"
+                       << toolchainDir + "/sysroot/usr/include";
+        c.linkFlags << "-nostdlib" << "-fuse-ld=lld" << toolchainDir + "/sysroot/lib/libc.so.6";
+    }
     const bool gcc = !QFileInfo(program).fileName().contains("clang");
     for (const QString &f : cflags) {
         if (f.isEmpty()) continue;
@@ -55,9 +83,13 @@ GameBuilder::Compiler GameBuilder::compilerFor(const QString &program, const QSt
     return c;
 }
 
-GameBuilder::Compiler GameBuilder::findCompiler(const QStringList &cflags) {
+GameBuilder::Compiler GameBuilder::findCompiler(const QStringList &cflags, const QString &toolchainDir) {
     QString program = qEnvironmentVariable("UC2_CC");
     if (!program.isEmpty() && !QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program);
+    if (program.isEmpty()) {
+        program = bundledClang(toolchainDir);
+        if (!program.isEmpty()) return compilerFor(program, cflags, toolchainDir);
+    }
     if (program.isEmpty()) program = QStandardPaths::findExecutable("clang");
     if (program.isEmpty()) program = QStandardPaths::findExecutable("gcc");
     if (program.isEmpty()) return {};
@@ -71,6 +103,9 @@ QString GameBuilder::stamp(const GamePaths &p) {
     for (const QString &f : prof.entryList({"*.toml"}, QDir::Files, QDir::Name)) hashFile(h, prof.filePath(f));
     hashFile(h, p.includeDir + "/uc2rt/guest.h");
     hashFile(h, p.hints);
+    // The bundled toolchain's identity (clang version, LLVM source, headers):
+    // a different one builds the game again.
+    hashFile(h, p.toolchainDir + "/VERSION");
     return QString::fromLatin1(h.result().toHex());
 }
 
@@ -171,10 +206,11 @@ bool GameBuilder::build(const QString &isoPath) {
     else if (!QFileInfo::exists(m_paths.runtimeLib))
         why = tr("The game runtime is missing: %1").arg(m_paths.runtimeLib);
     if (why.isEmpty()) {
-        m_cc = findCompiler({});
+        m_cc = findCompiler({}, m_paths.toolchainDir);
         if (m_cc.program.isEmpty())
-            why = tr("Building the game needs a C compiler. Install clang (or gcc) with your "
-                     "distribution's package manager, then try again.");
+            why = tr("Building the game needs a C compiler, and this launcher has none bundled. "
+                     "Install clang (or gcc) with your distribution's package manager, "
+                     "then try again.");
     }
     if (!why.isEmpty()) {
         setStatus(QString());
@@ -234,7 +270,7 @@ void GameBuilder::startCompile() {
         return;
     }
     const QStringList cflags = QString::fromUtf8(cf.readAll()).split('\n', Qt::SkipEmptyParts);
-    m_cc = compilerFor(m_cc.program, cflags);
+    m_cc = compilerFor(m_cc.program, cflags, m_cc.toolchain);
     m_cc.flags << "-I" + m_paths.includeDir;
 
     // Largest first: the big files start early, so no CPU is left with a
@@ -277,7 +313,7 @@ void GameBuilder::compileNext() {
     });
     connect(proc, &QProcess::finished, this,
             [this, proc](int code, QProcess::ExitStatus st) { compileDone(proc, code, st); });
-    startProcess(proc, m_cc.program, QStringList(m_cc.flags) << "-c" << src << "-o" << obj);
+    startProcess(proc, m_cc.program, QStringList(m_cc.flags + m_cc.compileFlags) << "-c" << src << "-o" << obj);
 }
 
 void GameBuilder::compileDone(QProcess *proc, int exitCode, QProcess::ExitStatus st) {
@@ -309,7 +345,7 @@ void GameBuilder::startLink() {
     const QString tmp = m_paths.gameDir + "/uc2_game.so.tmp";
     QStringList args = m_cc.flags;
     args << "-shared" << "-Wl,--no-undefined";
-    args << m_objects;
+    args << m_objects << m_cc.linkFlags;
     args << "-L" + QFileInfo(m_paths.runtimeLib).absolutePath() << "-luc2rt" << "-Wl,-rpath,$ORIGIN" << "-o" << tmp;
     m_single = new QProcess(this);
     connect(m_single, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {

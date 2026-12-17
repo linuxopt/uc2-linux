@@ -83,9 +83,10 @@ online play over the internet).
    `.iso` (or an extracted disc folder), or paste its path. The launcher reads the
    game's executable, identifies it, and shows the title ID and version.
 4. **Build the game.** The Play tab offers **Build the game**. This recompiles the
-   game's code from your disc into `uc2_game.so`. It takes a few minutes, once. It
-   needs a C compiler: install `clang` (preferred) or `gcc` from your distribution
-   if the launcher says none was found.
+   game's code from your disc into `uc2_game.so`. It takes a few minutes, once. The
+   AppImage carries its own C compiler (clang and lld), so there is nothing to
+   install, also on SteamOS (Steam Deck). Only if you run the launcher from a source
+   build does it need `clang` (preferred) or `gcc` from your distribution:
 
    ```bash
    # Debian / Ubuntu
@@ -111,9 +112,9 @@ code entry points while you played (the launcher checks when the game exits).
 | CPU | x86-64 (64-bit Intel or AMD) |
 | OS | Linux with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, and anything newer (Arch, CachyOS, openSUSE Tumbleweed, …) |
 | GPU | Vulkan 1.3 with a current driver (Mesa RADV/ANV, NVIDIA proprietary) |
-| Compiler | `clang` or `gcc`, to build the game from your disc (once) |
+| Compiler | none to install: the AppImage bundles clang and lld. A source build of the launcher needs `clang` or `gcc` |
 | Disc | Your own Unreal Championship 2 disc image (see below) |
-| Disk space | The AppImage is about 45 MB; the built game, caches and saves need a few hundred MB more |
+| Disk space | The AppImage is about 78 MB (with its C compiler); the built game, caches and saves need a few hundred MB more |
 | Display | X11 or Wayland |
 | Audio | PipeWire, PulseAudio or ALSA (through SDL 3) |
 
@@ -439,8 +440,9 @@ texture packs, the Bonus Pack, the launcher's game build, online play).
 
 ## Troubleshooting
 
-- **"No C compiler found" / the build fails at once**: install `clang` or `gcc`
-  (see Quick start). The full build log is in `<data>/game/build.log`.
+- **"No C compiler found" / the build fails at once**: the AppImage has its own;
+  this is a launcher built from source, so install `clang` or `gcc` (see Quick
+  start). `UC2_CC=/path/to/cc` makes the launcher use another compiler. The full build log is in `<data>/game/build.log`.
 - **"Could not read this disc" / "not supported"**: the launcher only supports the
   disc listed under [Supported disc](#supported-disc). Check the image isn't
   truncated (a full dump is several GB).
