@@ -2,15 +2,22 @@
 //!
 //! Phase 1 computes the complete set of function entries to a fixed point:
 //! definite seeds (entry, extra entries, hints, and every direct call target
-//! reached from definite or accepted code) plus speculative seeds (vtable
-//! runs in data, code-pointing immediates) that sit at a function-boundary
-//! position, are not excluded by the caller (the profile's
-//! `exclude_functions`), and survive trial decoding without an invalid or
-//! implausible instruction. A speculative seed is also rejected when it
-//! lies strictly inside an instruction of the final code (definite or
-//! accepted), or when an instruction of that code that can fall through
-//! (anything but a jmp, ret, switch or halt) ends exactly at it: such a
-//! seed is a data constant that would split real code (R55).
+//! reached from definite or accepted code) plus speculative seeds that sit
+//! at a function-boundary position, are not excluded by the caller (the
+//! profile's `exclude_functions`), and survive trial decoding without an
+//! invalid or implausible instruction. The speculative seeds are
+//! code-pointing immediates and the targets of aligned 32-bit code pointers
+//! in data ranges, or in code ranges where no instruction or jump table of
+//! the final code covers the pointer's bytes (data embedded in a code
+//! section). A pointer in a run of at least two in data (a vtable) or an
+//! immediate may follow a ret, jmp, ud2, hlt, padding or a code-range
+//! start; a seed named only by lone pointers (R65) must follow padding, a
+//! code-range start or a ret, or else start with `push ebp; mov ebp, esp`.
+//! A speculative seed is also rejected when it lies strictly inside an
+//! instruction of the final code (definite or accepted), or when an
+//! instruction of that code that can fall through (anything but a jmp, ret,
+//! switch or halt) ends exactly at it: such a seed is a data constant that
+//! would split real code (R55).
 //! `int 2Dh` immediately followed by `int3` is one 3-byte unit that falls
 //! through past the CC (R56); a standalone `int3` ends its path.
 //! Phase 2 builds every function's CFG against that final entry set. All
@@ -297,6 +304,38 @@ fn splits(insts: &HashMap<u32, Inst>, s: u32) -> bool {
     })
 }
 
+/// Whether an instruction in `insts` overlaps `[a, a + len)`.
+fn covers(insts: &HashMap<u32, Inst>, a: u32, len: u32) -> bool {
+    (0..len + 15).any(|k| {
+        a.checked_add(len)
+            .and_then(|e| e.checked_sub(k + 1))
+            .and_then(|s| insts.get(&s).map(|i| (s, i)))
+            .is_some_and(|(s, i)| s as u64 + i.len as u64 > a as u64)
+    })
+}
+
+/// Aligned 32-bit code pointers in the image (speculative seeds).
+#[derive(Default)]
+struct Pointers {
+    /// Targets of the pointers in data ranges that sit in a run of at least
+    /// two (vtables).
+    runs: BTreeSet<u32>,
+    /// Targets of the other pointers in data ranges.
+    lone: BTreeSet<u32>,
+    /// Pointers in code ranges: location -> target. One counts only while
+    /// its four bytes are not decoded code or table bytes.
+    code: BTreeMap<u32, u32>,
+}
+
+/// The evidence that a seed starts a function (see [`Ctx::boundary`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    /// Padding, a code-range start, or a ret ends at the seed.
+    Strict,
+    /// Only a jmp, ud2 or hlt ends at the seed.
+    Jump,
+}
+
 /// Phase-1 exploration results: instruction starts, direct call targets,
 /// code-pointing immediates and jump-table ranges.
 #[derive(Default)]
@@ -316,6 +355,8 @@ struct Pass {
     good: HashMap<u32, Inst>,
     /// Entries accepted only as speculative seeds.
     speculative: BTreeSet<u32>,
+    /// Locations of the code-range pointers that seeded this pass.
+    code_ptrs: Vec<u32>,
 }
 
 struct Ctx<'a> {
@@ -400,30 +441,45 @@ impl Ctx<'_> {
         true
     }
 
-    /// Every code pointer in data that sits in a run of at least two.
-    fn vtable_ptrs(&self) -> BTreeSet<u32> {
-        let mut out = BTreeSet::new();
-        for r in self.img.data_ranges() {
-            let Some(bytes) = self.img.read(r.start, (r.end - r.start) as usize) else {
-                continue;
-            };
-            let mut run = Vec::new();
-            for &w in bytes.as_chunks::<4>().0 {
-                let v = u32::from_le_bytes(w);
-                if self.is_code_ptr(v) {
-                    run.push(v);
+    /// Every aligned code pointer in the image: those in data ranges, and
+    /// those in code ranges by location (see [`Pointers`]).
+    fn pointers(&self) -> Pointers {
+        let mut p = Pointers::default();
+        for (ranges, in_code) in [
+            (self.img.data_ranges(), false),
+            (self.img.code_ranges(), true),
+        ] {
+            for r in ranges {
+                let start = r.start.next_multiple_of(4);
+                if start >= r.end {
                     continue;
                 }
-                if run.len() >= 2 {
-                    out.extend(&run);
+                let Some(bytes) = self.img.read(start, (r.end - start) as usize) else {
+                    continue;
+                };
+                let words = bytes.as_chunks::<4>().0;
+                let ptr = |k: usize| {
+                    let v = u32::from_le_bytes(*words.get(k)?);
+                    self.is_code_ptr(v).then_some(v)
+                };
+                for k in 0..words.len() {
+                    let Some(v) = ptr(k) else { continue };
+                    if in_code {
+                        p.code.insert(start + 4 * k as u32, v);
+                    } else if k
+                        .checked_sub(1)
+                        .and_then(ptr)
+                        .or_else(|| ptr(k + 1))
+                        .is_some()
+                    {
+                        p.runs.insert(v);
+                    } else {
+                        p.lone.insert(v);
+                    }
                 }
-                run.clear();
-            }
-            if run.len() >= 2 {
-                out.extend(&run);
             }
         }
-        out
+        p
     }
 
     /// Phase 1: the final set of function entries, jump-table ranges and
@@ -432,10 +488,10 @@ impl Ctx<'_> {
     /// thus checks every seed against the same table set, whatever the
     /// order in which seeds were tried.
     fn entries(&self, definite: &BTreeSet<u32>) -> (BTreeSet<u32>, RangeSet, usize) {
-        let vtables = self.vtable_ptrs();
+        let ptrs = self.pointers();
         let mut blocked = RangeSet::default();
         loop {
-            let (entries, tables, rejected) = self.closure(definite, &vtables, &blocked);
+            let (entries, tables, rejected) = self.closure(definite, &ptrs, &blocked);
             if tables == blocked {
                 return (entries, tables, rejected);
             }
@@ -446,46 +502,65 @@ impl Ctx<'_> {
     /// One phase-1 pass with `blocked` table bytes never decoded.
     ///
     /// Runs [`Ctx::pass`] until no accepted speculative seed splits the
-    /// pass's final code (see [`splits`]); each such seed is vetoed for the
-    /// following passes. Vetoes only grow, so this terminates, and each
+    /// pass's final code (see [`splits`]) and no code-range pointer that
+    /// seeded the pass lies in that code or its tables; each such seed is
+    /// vetoed, and each such pointer location dropped, for the following
+    /// passes (R65). Both sets only grow, so this terminates, and each
     /// pass's result does not depend on seed order, so neither does the
     /// fixed point.
     fn closure(
         &self,
         definite: &BTreeSet<u32>,
-        vtables: &BTreeSet<u32>,
+        ptrs: &Pointers,
         blocked: &RangeSet,
     ) -> (BTreeSet<u32>, RangeSet, usize) {
         let mut vetoed = BTreeSet::new();
+        let mut covered = BTreeSet::new();
         loop {
-            let r = self.pass(definite, vtables, blocked, &vetoed);
+            let r = self.pass(definite, ptrs, blocked, &vetoed, &covered);
             let fresh: Vec<u32> = r
                 .speculative
                 .iter()
                 .copied()
                 .filter(|&s| splits(&r.good, s))
                 .collect();
-            if fresh.is_empty() {
+            let hidden: Vec<u32> = r
+                .code_ptrs
+                .iter()
+                .copied()
+                .filter(|&l| covers(&r.good, l, 4) || r.tables.overlaps(l, 4))
+                .collect();
+            if fresh.is_empty() && hidden.is_empty() {
                 return (r.entries, r.tables, r.rejected);
             }
             vetoed.extend(fresh);
+            covered.extend(hidden);
         }
     }
 
     /// One exploration pass: definite code, then speculative seeds (minus
-    /// `vetoed`) in address order.
+    /// `vetoed`) in address order. The seeds are the targets of every code
+    /// pointer in data, of every code-range pointer whose location is not
+    /// in `covered`, definite code or its tables, and of every
+    /// code-pointing immediate in definite or accepted code.
     ///
     /// A speculative seed is accepted only at a function-boundary position
-    /// (see [`Ctx::at_boundary`]), if it does not split definite code (see
-    /// [`splits`]), and if its trial decode is clean. Every test depends
-    /// only on the bytes, the definite code and the blocked tables, so the
-    /// accepted set does not depend on the order seeds are tried.
+    /// (see [`Ctx::boundary`]), if it does not split definite code (see
+    /// [`splits`]), and if its trial decode is clean. A seed named only by
+    /// lone pointers (not in a run in data, nor an immediate) at a
+    /// [`Boundary::Jump`] position also needs a frame prologue (see
+    /// [`Ctx::frame_prologue`]); if it fails only that, it is retried when
+    /// an immediate in code accepted later names it (R65). Every test
+    /// depends only on the bytes, the definite code, the blocked tables and
+    /// the seed's sources, so the accepted set does not depend on the order
+    /// seeds are tried.
     fn pass(
         &self,
         definite: &BTreeSet<u32>,
-        vtables: &BTreeSet<u32>,
+        ptrs: &Pointers,
         blocked: &RangeSet,
         vetoed: &BTreeSet<u32>,
+        covered: &BTreeSet<u32>,
     ) -> Pass {
         let mut found = Found::default();
         self.explore(
@@ -503,21 +578,41 @@ impl Ctx<'_> {
         for r in found.tables {
             tables.insert(r);
         }
-        let mut pending = vtables.clone();
-        pending.extend(found.imms);
+        // Seeds with evidence beyond a lone pointer: vtable runs and
+        // immediates. Any other seed also needs a strict boundary.
+        let mut strong: BTreeSet<u32> = ptrs.runs.iter().chain(&found.imms).copied().collect();
+        let mut pending = strong.clone();
+        pending.extend(&ptrs.lone);
+        let code_ptrs: Vec<u32> = ptrs
+            .code
+            .keys()
+            .copied()
+            .filter(|&l| {
+                !covered.contains(&l) && !covers(&definite_insts, l, 4) && !tables.overlaps(l, 4)
+            })
+            .collect();
+        pending.extend(code_ptrs.iter().map(|l| ptrs.code[l]));
         let mut rejected = BTreeSet::new();
+        // Lone seeds that failed only the strict boundary: retried if an
+        // immediate in accepted code names them later in the pass.
+        let mut weak = BTreeSet::new();
         let mut speculative = BTreeSet::new();
         while let Some(s) = pending.pop_first() {
             if entries.contains(&s) || rejected.contains(&s) {
                 continue;
             }
+            let boundary = self.boundary(s);
             if self.exclude.contains(&s)
                 || vetoed.contains(&s)
                 || tables.overlaps(s, 1)
                 || splits(&definite_insts, s)
-                || !self.at_boundary(s)
+                || boundary.is_none()
             {
                 rejected.insert(s);
+                continue;
+            }
+            if boundary == Some(Boundary::Jump) && !strong.contains(&s) && !self.frame_prologue(s) {
+                weak.insert(s);
                 continue;
             }
             if good.contains_key(&s) {
@@ -538,27 +633,36 @@ impl Ctx<'_> {
             for r in t.tables {
                 tables.insert(r);
             }
+            strong.extend(&t.imms);
             pending.extend(t.imms);
         }
+        let rejected = rejected.len()
+            + weak
+                .iter()
+                .filter(|s| !entries.contains(s) && !rejected.contains(s))
+                .count();
         // A seed accepted speculatively but also a direct call target of
         // accepted code is definite.
         speculative.retain(|s| !called.contains(s));
         Pass {
             entries,
             tables,
-            rejected: rejected.len(),
+            rejected,
             good,
             speculative,
+            code_ptrs,
         }
     }
 
-    /// The previous byte is 0xCC/0x90 padding, `s` starts a code range, or
-    /// an instruction ending exactly at `s` is a ret, jmp, ud2 or hlt (the
-    /// last instruction of a preceding function, found by decoding
-    /// backwards so it need not have been discovered).
-    fn at_boundary(&self, s: u32) -> bool {
+    /// Whether `s` is at a function-boundary position, and how strong the
+    /// evidence is: [`Boundary::Strict`] when the previous byte is 0xCC/0x90
+    /// padding, `s` starts a code range, or a ret ends exactly at `s`;
+    /// [`Boundary::Jump`] when only a jmp, ud2 or hlt does. The ending
+    /// instruction is the last one of a preceding function, found by
+    /// decoding backwards so it need not have been discovered.
+    fn boundary(&self, s: u32) -> Option<Boundary> {
         let Some(prev) = s.checked_sub(1) else {
-            return true;
+            return Some(Boundary::Strict);
         };
         if !self.img.is_code(prev)
             || self
@@ -566,20 +670,24 @@ impl Ctx<'_> {
                 .read(prev, 1)
                 .is_some_and(|b| matches!(b[0], 0xCC | 0x90))
         {
-            return true;
+            return Some(Boundary::Strict);
         }
-        ending_at(self.img, s).any(|i| {
-            matches!(
-                i.code(),
-                Code::Retnd
-                    | Code::Retnd_imm16
-                    | Code::Jmp_rel8_32
-                    | Code::Jmp_rel32_32
-                    | Code::Jmp_rm32
-                    | Code::Ud2
-                    | Code::Hlt
-            )
-        })
+        let mut jump = false;
+        for i in ending_at(self.img, s) {
+            match i.code() {
+                Code::Retnd | Code::Retnd_imm16 => return Some(Boundary::Strict),
+                Code::Jmp_rel8_32 | Code::Jmp_rel32_32 | Code::Jmp_rm32 | Code::Ud2 | Code::Hlt => {
+                    jump = true
+                }
+                _ => {}
+            }
+        }
+        jump.then_some(Boundary::Jump)
+    }
+
+    /// `s` starts with `push ebp; mov ebp, esp` (55 8B EC).
+    fn frame_prologue(&self, s: u32) -> bool {
+        self.img.read(s, 3) == Some(&[0x55, 0x8B, 0xEC][..])
     }
 
     /// Phase 2: the CFG of the function at `s`.

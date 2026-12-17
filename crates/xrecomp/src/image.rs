@@ -9,8 +9,11 @@ pub trait Image {
     fn read(&self, va: u32, len: usize) -> Option<&[u8]>;
     /// Whether `va` lies in a code range.
     fn is_code(&self, va: u32) -> bool;
-    /// Ranges scanned for code pointers (vtables).
+    /// Ranges scanned for code pointers (vtables and lone pointers).
     fn data_ranges(&self) -> Vec<Range<u32>>;
+    /// The code ranges, also scanned for code pointers in bytes that are
+    /// not decoded code.
+    fn code_ranges(&self) -> Vec<Range<u32>>;
     fn entry(&self) -> u32;
     /// The kernel import thunk table; pointers into it are never code seeds.
     fn kernel_thunk(&self) -> Range<u32>;
@@ -54,6 +57,9 @@ impl Image for XbeImage<'_> {
     fn data_ranges(&self) -> Vec<Range<u32>> {
         self.data.clone()
     }
+    fn code_ranges(&self) -> Vec<Range<u32>> {
+        self.code.clone()
+    }
     fn entry(&self) -> u32 {
         self.xbe.entry
     }
@@ -90,6 +96,9 @@ impl Image for TestImage {
     }
     fn data_ranges(&self) -> Vec<Range<u32>> {
         self.data.iter().map(chunk_range).collect()
+    }
+    fn code_ranges(&self) -> Vec<Range<u32>> {
+        self.code.iter().map(chunk_range).collect()
     }
     fn entry(&self) -> u32 {
         self.entry
@@ -131,6 +140,7 @@ mod tests {
             ".rdata is not code despite its flags"
         );
         assert_eq!(img.data_ranges(), vec![0x12000..0x13000]);
+        assert_eq!(img.code_ranges(), vec![0x11000..0x12000]);
         assert_eq!(img.entry(), 0x11000);
         assert_eq!(img.kernel_thunk(), x.kernel_thunk..x.kernel_thunk + 16);
         assert_eq!(img.read(0x11000, 2), Some(&code[..]));
@@ -149,5 +159,6 @@ mod tests {
         assert_eq!(t.read(0x200, 2), Some(&[4u8, 5][..]));
         assert!(t.is_code(0x102) && !t.is_code(0x103) && !t.is_code(0x200));
         assert_eq!(t.data_ranges(), vec![0x200..0x202]);
+        assert_eq!(t.code_ranges(), vec![0x100..0x103]);
     }
 }

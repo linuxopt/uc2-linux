@@ -450,13 +450,119 @@ fn vtable_in_data_seeds_functions() {
         }
         f
     });
-    // Three consecutive code pointers, then a lone one.
+    // Three consecutive code pointers, then a lone one: each target follows
+    // a ret, so the lone one is a seed too (R65).
     let data = dwords(&[l[0], l[1], l[2], 0, l[3], 0]);
     let p = discover(&img(code, data), &[], &[]);
     assert_eq!(
         p.functions.keys().copied().collect::<Vec<_>>(),
-        vec![CODE, l[0], l[1], l[2]]
+        vec![CODE, l[0], l[1], l[2], l[3]]
     );
+    assert_eq!(p.rejected_seeds, 0);
+}
+
+#[test]
+fn code_pointer_in_non_code_bytes_seeds_function() {
+    // entry: ret | int3 x3 | dd F (never decoded) | int3 | F: mov eax,1; ret
+    // The pointer sits in a code range, in bytes no instruction covers (R65).
+    let (code, l) = asm(|a, x| {
+        let mut f = a.create_label();
+        a.ret().unwrap();
+        a.db(&[0xCC; 3]).unwrap();
+        a.dd(&[x[0]]).unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut f).unwrap();
+        a.mov(eax, 1u32).unwrap();
+        a.ret().unwrap();
+        vec![f]
+    });
+    assert_eq!(l[0], CODE + 9, "layout: the pointer is at CODE + 4");
+    let p = discover(&img(code, vec![]), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 0);
+}
+
+#[test]
+fn code_pointer_inside_decoded_code_is_not_a_seed() {
+    // Layout (each `add eax, imm32` is 05 + an aligned imm32 naming H1/H2):
+    //   CODE:  nop x3; add eax, H1; ret | int3 x3 |
+    //   G:     nop x3; add eax, H2; ret | int3 |
+    //   H1:    mov eax,1; ret | int3 | H2: mov eax,2; ret
+    // G is seeded by a lone data pointer. Both immediates are aligned code
+    // pointers in a code range, but their bytes are decoded code: H1's lies
+    // in definite code, H2's in G, accepted speculatively, so H2 is only
+    // dropped by the closure's recheck (R65). Neither H is a function.
+    let (code, l) = asm(|a, x| {
+        let mut g = a.create_label();
+        let mut h1 = a.create_label();
+        let mut h2 = a.create_label();
+        a.db(&[0x90, 0x90, 0x90, 0x05]).unwrap();
+        a.dd(&[x[1]]).unwrap();
+        a.ret().unwrap();
+        a.db(&[0xCC; 3]).unwrap();
+        a.set_label(&mut g).unwrap();
+        a.db(&[0x90, 0x90, 0x90, 0x05]).unwrap();
+        a.dd(&[x[2]]).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut h1).unwrap();
+        a.mov(eax, 1u32).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut h2).unwrap();
+        a.mov(eax, 2u32).unwrap();
+        a.ret().unwrap();
+        vec![g, h1, h2]
+    });
+    assert_eq!(l[0], CODE + 12, "layout: both immediates are aligned");
+    let p = discover(&img(code, dwords(&[0, l[0], 0])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, l[0]]);
+    assert_eq!(p.rejected_seeds, 0);
+}
+
+#[test]
+fn lone_pointer_needs_a_strict_boundary() {
+    // entry: call M; ret | int3 |
+    // W0: xor eax,eax; jmp W0 |
+    // W:  mov eax,1; jmp W |                      (after a jmp)
+    // P:  push ebp; mov ebp,esp (55 8B EC); pop ebp; ret | (after a jmp)
+    // M:  cmp eax,ebx (3B C3) | N: inc eax; ret   (after a C3 byte, but splits M)
+    let (code, l) = asm(|a, _| {
+        let mut w0 = a.create_label();
+        let mut w = a.create_label();
+        let mut pr = a.create_label();
+        let mut m = a.create_label();
+        let mut n = a.create_label();
+        a.call(m).unwrap();
+        a.ret().unwrap();
+        a.int3().unwrap();
+        a.set_label(&mut w0).unwrap();
+        a.xor(eax, eax).unwrap();
+        a.jmp(w0).unwrap();
+        a.set_label(&mut w).unwrap();
+        a.mov(eax, 1u32).unwrap();
+        a.jmp(w).unwrap();
+        a.set_label(&mut pr).unwrap();
+        a.db(&[0x55, 0x8B, 0xEC]).unwrap(); // push ebp; mov ebp, esp
+        a.pop(ebp).unwrap();
+        a.ret().unwrap();
+        a.set_label(&mut m).unwrap();
+        a.db(&[0x3B, 0xC3]).unwrap();
+        a.set_label(&mut n).unwrap();
+        a.inc(eax).unwrap();
+        a.ret().unwrap();
+        vec![w, pr, m, n]
+    });
+    let [w, pr, m, n] = l[..] else { unreachable!() };
+    // Lone pointers: after a jmp only P (frame prologue) is a seed; N would
+    // split M's code at the fall-through of `cmp`.
+    let p = discover(&img(code.clone(), dwords(&[w, 0, pr, 0, n])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, pr, m]);
+    assert_eq!(p.rejected_seeds, 2);
+    // In a run, W keeps the weaker boundary test; N is still rejected.
+    let p = discover(&img(code, dwords(&[w, pr, 0, n])), &[], &[]);
+    assert_eq!(function_starts(&p), vec![CODE, w, pr, m]);
+    assert_eq!(p.rejected_seeds, 1);
 }
 
 #[test]

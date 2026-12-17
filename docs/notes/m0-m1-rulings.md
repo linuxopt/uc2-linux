@@ -1,4 +1,4 @@
-# M0–M1 decisions (rulings R1–R62)
+# M0–M1 decisions (rulings R1–R65)
 
 Every judgment call made while executing the M0–M1 plan, with the reason and what it costs if wrong. Format: what was decided — why — cost if wrong. Later rulings supersede earlier ones where noted (R56 supersedes R47's cost line).
 
@@ -60,10 +60,12 @@ Every judgment call made while executing the M0–M1 plan, with the reason and w
 - **R60:** final fix wave also commits packaging/test-check-no-game-data.sh (Task 5 deferred minor) — cheap regression protection for the guard.
 - **R61:** accept IndirectJump keeping the exit contract (status flags dead unless flags_live_out) rather than all-live — indirect jumps out of a function are vcall thunks/dispatch that never pass flags under the MSVC ABI; all-live adds 157 spurious hits — cost if wrong: an unresolved intra-function computed jump that passes flags miscompiles silently (none observed).
 - **R62:** accept the literal "not a terminator" veto also covering seeds right after call/jcc — 0 such vetoes on this disc — cost if wrong: a data-referenced function placed directly after a noreturn call would be dropped (other discs/profiles only).
+- **R65:** speculative seeds also come from lone aligned code pointers in data (not only vtable runs of ≥ 2) and from aligned code pointers in code ranges whose four bytes no instruction or jump table of the final code covers (data embedded in a code section, e.g. XPP); a covered location is dropped by a closure recheck, like R55 vetoes, so the result stays order-independent. A seed named only by such lone pointers must follow padding, a code-range start or a backward-decoded ret/ret n; after only a jmp/ud2/hlt it also needs `push ebp; mov ebp, esp` (55 8B EC). Runs and immediates keep the R16 boundary — the game exited on an indirect miss at 0x2b4db3, 0x395735 and 0x3957d8, reached only through such pointers; with the R16 boundary alone, discovery gained 12 more functions, 8 of them packed integer constants (0x2a969, 0x80011, 0x2b0004, …) after `eb xx`/`e9` jumps, mid-function code, none with a prologue; with this rule the lift gains 175 functions (13,388 → 13,563) with no new check hit, and none of the 52 candidates that fail as hints (bad decodes, unallowed checks, unimpl) is accepted — cost if wrong: a real function after a jmp without a frame prologue, named only by a lone pointer, is missed (3 on this disc: 0x2ee6d9, 0x2ee987 and their callee 0x2ee30b look real; runtime hints recover them); a data constant after a ret that decodes cleanly becomes an extra function (compile time only, unless it splits real code, which R55 rejects).
 
 ## Open minor items carried into M2
 
 - Seed vetoes can cascade in theory (a real data-only seed vetoed by garbage from another seed vetoed in the same round); vetoed seeds are not listed in report.json. Not observed on this disc.
+- Dropped code-range pointer locations (R65) never return, even when the code that covered them is later vetoed; same cascade in theory.
 - `flags_live_out` does not propagate through tail calls (not hit today: both helpers end in `ret`).
 - A truncated `int 2Dh`+`CC` pair reports its halt address as a+2 instead of a+3 (cosmetic; still fails loudly via bad_decodes).
 - Generated C does not `#error` on an ABI version mismatch; only report.json carries `abi_version`.

@@ -62,6 +62,12 @@ fn real_discover() {
             "{split:#x} still splits its function"
         );
     }
+    // R65: entries the game calls indirectly, named only by lone code
+    // pointers: 0x2b4db3 by one in .data, the other two by pointers
+    // embedded in the XPP code section.
+    for lone in [0x2b4db3, 0x395735, 0x3957d8] {
+        assert!(p.functions.contains_key(&lone), "{lone:#x} not discovered");
+    }
     assert!(
         p.bad_decodes.is_empty(),
         "bad decodes: {:x?}",
