@@ -28,7 +28,7 @@ std::string caller_name(const void *host_addr);
 bool record_hint(uint32_t target);
 
 // Records the hint, reports "indirect miss at 0x%08x from <function>" and
-// exits with code 71.
+// exits with code UC2RT_EXIT_INDIRECT_MISS (71, <uc2rt/exit_codes.h>).
 [[noreturn]] void indirect_miss(uint32_t target, const void *host_return_address);
 
 }  // namespace uc2rt

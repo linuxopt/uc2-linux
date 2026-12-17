@@ -1,4 +1,4 @@
-# M0–M1 decisions (rulings R1–R62)
+# M0–M1 decisions (rulings R1–R63)
 
 Every judgment call made while executing the M0–M1 plan, with the reason and what it costs if wrong. Format: what was decided — why — cost if wrong. Later rulings supersede earlier ones where noted (R56 supersedes R47's cost line).
 
@@ -60,6 +60,7 @@ Every judgment call made while executing the M0–M1 plan, with the reason and w
 - **R60:** final fix wave also commits packaging/test-check-no-game-data.sh (Task 5 deferred minor) — cheap regression protection for the guard.
 - **R61:** accept IndirectJump keeping the exit contract (status flags dead unless flags_live_out) rather than all-live — indirect jumps out of a function are vcall thunks/dispatch that never pass flags under the MSVC ABI; all-live adds 157 spurious hits — cost if wrong: an unresolved intra-function computed jump that passes flags miscompiles silently (none observed).
 - **R62:** accept the literal "not a terminator" veto also covering seeds right after call/jcc — 0 such vetoes on this disc — cost if wrong: a data-referenced function placed directly after a noreturn call would be dropped (other discs/profiles only).
+- **R63 (launcher):** after exit 71 (indirect miss, `UC2RT_EXIT_INDIRECT_MISS` in `runtime/include/uc2rt/exit_codes.h`) with a changed hints.txt and a stale build stamp, the launcher rebuilds and restarts the game by itself; it stops (normal error) on a repeated address, unchanged hints, a failed or cancelled build, an online game, or after 5 automatic rebuilds per play session; no setting to disable it — saves a dismiss/build/play round per missed address, and the cap and guards bound a loop — cost if wrong: up to 5 unwanted rebuilds of a few minutes each before the error shows (Cancel stops one), or a player who wanted to inspect the error first sees it only after the chain ends.
 
 ## Open minor items carried into M2
 

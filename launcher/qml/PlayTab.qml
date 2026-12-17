@@ -6,7 +6,9 @@ import UC2Launcher
 // Before the first play (and after an update) the game is built from the
 // disc image on this machine; the same button does that, with a progress
 // panel while it runs. Errors (a failed build, a game that couldn't start
-// or stopped with an error) show in a box with the end of the log.
+// or stopped with an error) show in a box with the end of the log. A game
+// that stops on code the build hadn't found is rebuilt and started again
+// (AutoRebuild), the panel saying so.
 Item {
     id: root
     property string name
@@ -76,7 +78,7 @@ Item {
                 enabled: !game.running
                 width: 200
                 height: 48
-                onClicked: game.play(settings.isoPath, settings.get("display", "mangohud", false), lobby.session())
+                onClicked: autoRebuild.play(settings.isoPath, settings.get("display", "mangohud", false), lobby.session())
             }
             AccentButton {
                 objectName: "buildButton"
@@ -105,6 +107,16 @@ Item {
                     anchors.top: parent.top
                     anchors.margins: 14
                     spacing: 8
+                    // Why, when the launcher started this build itself.
+                    Text {
+                        objectName: "buildNotice"
+                        width: parent.width
+                        visible: text !== ""
+                        text: autoRebuild.notice
+                        color: Theme.text
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
                     Item {
                         width: parent.width
                         height: stepText.implicitHeight

@@ -38,6 +38,32 @@ file. The Play tab offers "Build the game" whenever it differs:
 `UC2_GAME_LIB` (a library built outside the launcher, for development)
 turns this off: the launcher then only checks that the file exists.
 
+### After an indirect miss
+
+When the lifted game jumps to code discovery missed, the runtime appends the
+address to hints.txt and exits with code 71 (`UC2RT_EXIT_INDIRECT_MISS` in
+`runtime/include/uc2rt/exit_codes.h`, which the launcher includes). Instead of
+the error box, the launcher (`AutoRebuild`) builds the game again and starts
+it again, the build panel saying "The game reached code it hadn't built yet
+(0x...). Rebuilding with it and restarting (automatic rebuild N of up to 5)."
+It does this only when the exit code is 71, hints.txt gained a line since the
+game started, and the build is out of date. It stops, and the usual error
+shows, when:
+
+- the hints file didn't change (the address was already in it, or the
+  runtime couldn't write it) or the missed address was already rebuilt for in
+  this play session;
+- 5 automatic rebuilds were already made in this play session (the count
+  starts again at the next click on Play). A rebuild is minutes of the
+  player's CPU for one address; five covers a handful of stragglers
+  and bounds a run that would otherwise keep going unattended;
+- a build fails, or the player cancels it (the build's own error shows);
+- the game is online (a lobby session): a build takes minutes and the match
+  would have gone on without the player.
+
+Any other exit code behaves as before. There is no setting to turn it off: the
+alternative is an error box and a manual build, and Cancel stops a rebuild.
+
 ## Layout the launcher expects (AppImage)
 
 | what | path | override |

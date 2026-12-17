@@ -17,6 +17,7 @@
 #include "cpu/eh.h"
 #include "cpu/token.h"
 #include "kernel/dispatch.h"
+#include "uc2rt/exit_codes.h"
 
 namespace uc2rt {
 namespace {
@@ -111,7 +112,7 @@ void indirect_miss(uint32_t target, const void *host_return_address) {
   std::snprintf(buf, sizeof buf, "indirect miss at 0x%08x from %s (%s %s)", target,
                 caller_name(host_return_address).c_str(),
                 ok ? "recorded in" : "could not record in", hints_path().c_str());
-  fatal(71, buf);
+  fatal(UC2RT_EXIT_INDIRECT_MISS, buf);
 }
 
 }  // namespace uc2rt

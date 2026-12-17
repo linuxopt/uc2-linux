@@ -10,6 +10,7 @@
 #include <QtQml/qqml.h>
 #include <QQuickStyle>
 
+#include "AutoRebuild.h"
 #include "GameBuilder.h"
 #include "GameIdentifier.h"
 #include "GameRunner.h"
@@ -48,6 +49,7 @@ int main(int argc, char *argv[]) {
     GameIdentifier identifier;
     GameRunner game;
     GameBuilder builder;
+    AutoRebuild autoRebuild(&game, &builder);
     ShaderPrecompiler shaders;
     GpuInfo gpuInfo;
     SaveManager saveManager;
@@ -59,6 +61,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("identifier", &identifier);
     engine.rootContext()->setContextProperty("game", &game);
     engine.rootContext()->setContextProperty("builder", &builder);
+    engine.rootContext()->setContextProperty("autoRebuild", &autoRebuild);
     engine.rootContext()->setContextProperty("shaders", &shaders);
     engine.rootContext()->setContextProperty("artLogo", logoUrl);
     engine.rootContext()->setContextProperty("gpuInfo", &gpuInfo);
